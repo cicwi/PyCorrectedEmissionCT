@@ -1019,8 +1019,18 @@ class ProjectorGhostImaging(ProjectorOperator):
             img = self.bp(bucket_vals)
         else:
             masks = self.mc.masks_enc.reshape([-1, np.prod(self.mc.shape_fov)])
-            result = spalg.lstsq(masks, bucket_vals)
-            img: NDArray = result[0]
+
+            backend, device = self._get_backend_device()
+            if backend == "numpy":
+                img: NDArray = spalg.lstsq(masks, bucket_vals)[0]
+            else:
+                if device is None:
+                    device = "cuda"
+                buckets: pt.Tensor = pt.tensor(np.array(bucket_vals, ndmin=1), device=device)
+                masks: pt.Tensor = pt.tensor(masks, device=device)
+
+                out = pt.linalg.lstsq(masks, buckets)
+                img = out.solution.to("cpu").numpy()
             img = img.reshape(self.mc.shape_fov)
 
         if adjust_scaling:
