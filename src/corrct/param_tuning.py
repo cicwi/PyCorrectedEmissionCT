@@ -1164,7 +1164,7 @@ class CrossValidation(BaseParameterTuning):
         *,
         init_fun_kwds: Mapping | None = None,
         exec_fun_kwds: Mapping | None = None,
-        return_all: bool = False,
+        return_all: Literal[True] = True,
     ) -> tuple[NDArrayFloat, NDArrayFloat, list[tuple[list[NDArrayFloat], list[SolutionInfo], PerfMeterBatch]]]: ...
 
     def compute_loss_values(

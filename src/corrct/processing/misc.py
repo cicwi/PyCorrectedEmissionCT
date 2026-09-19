@@ -6,6 +6,7 @@ and ESRF - The European Synchrotron, Grenoble, France
 """
 
 from collections.abc import Callable, Sequence
+from typing import Literal
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -23,8 +24,8 @@ def circular_mask(
     coords_ball: Sequence[int] | NDArrayInt | None = None,
     ball_norm: float = 2,
     vol_origin_zxy: Sequence[float] | NDArray | None = None,
-    taper_func: str | None = None,
-    taper_target: str | float = "edge",
+    taper_func: Literal["const", "cos"] | None = None,
+    taper_target: Literal["edge", "diagonal"] | float = "edge",
     super_sampling: int = 1,
     squeeze: bool = True,
     dtype: DTypeLike = np.float32,
@@ -117,7 +118,7 @@ def circular_mask(
         else:
             raise ValueError(f"Unknown taper function: {taper_func}")
     else:
-        raise ValueError(f"Parameter `taper_func` should either be a string or None.")
+        raise ValueError(f"Parameter `taper_func` should either be a string or None, but {type(taper_func)} was passed.")
 
     if super_sampling > 1:
         new_shape = np.stack([np.array(vol_shape_zxy), np.ones_like(vol_shape_zxy) * super_sampling], axis=1).flatten()
