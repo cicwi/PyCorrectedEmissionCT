@@ -49,7 +49,7 @@ def power_method(A: operators.BaseTransform, b: NDArrayFloat, iterations: int = 
     L = x_norm
 
     for _ in range(iterations):
-        x /= x_norm
+        x /= x_norm or 1.0
         x = A.T(A(x))
         x_norm = np.linalg.norm(x)
         L = np.sqrt(x_norm)
@@ -762,9 +762,7 @@ class MLEM(Solver):
         str
             info string.
         """
-        return (
-            Solver.info(self) + f"(B:{self.data_term.background:g})" if self.data_term.background is not None else ""
-        )
+        return Solver.info(self) + f"(B:{self.data_term.background:g})" if self.data_term.background is not None else ""
 
     def __call__(  # noqa: C901
         self,
@@ -844,9 +842,7 @@ class MLEM(Solver):
 
             if b_val_mask is not None:
                 if self.data_term_val.background != self.data_term.background:
-                    print(
-                        "WARNING - the data_term and and data_term_val should have the same background. Making them equal."
-                    )
+                    print("WARNING - the data_term and and data_term_val should have the same background. Making them equal.")
                     self.data_term_val.background = self.data_term.background
                 self.data_term_val.assign_data(b)
 
@@ -1034,9 +1030,7 @@ class SIRT(Solver):
 
             if b_val_mask is not None:
                 if self.data_term_val.background != self.data_term.background:
-                    print(
-                        "WARNING - the data_term and and data_term_val should have the same background. Making them equal."
-                    )
+                    print("WARNING - the data_term and and data_term_val should have the same background. Making them equal.")
                     self.data_term_val.background = self.data_term.background
                 self.data_term_val.assign_data(b, sigma)
 
@@ -1257,9 +1251,7 @@ class PDHG(Solver):
 
             if b_val_mask is not None:
                 if self.data_term_val.background != self.data_term.background:
-                    print(
-                        "WARNING - the data_term and and data_term_val should have the same background. Making them equal."
-                    )
+                    print("WARNING - the data_term and and data_term_val should have the same background. Making them equal.")
                     self.data_term_val.background = self.data_term.background
                 self.data_term_val.assign_data(b, sigma)
 
