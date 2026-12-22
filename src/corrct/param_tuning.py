@@ -1238,6 +1238,7 @@ class CrossValidation(BaseParameterTuning):
 
         f_vals = [np.array([])] * self.num_averages
         results = []
+        best_iters = np.zeros((self.num_averages, hp_vals.size))
 
         for ii_avg in range(self.num_averages):
             if self.verbose:
@@ -1254,6 +1255,7 @@ class CrossValidation(BaseParameterTuning):
                 results.append((recs_ii, recs_info_ii, perf_batch_ii))
             else:
                 results.append(f_vals[ii_avg])
+            best_iters[ii_avg, :] = [info.best_residual_ind_val for info in recs_info_ii]
 
         f_avgs: NDArrayFloat = np.mean(f_vals, axis=0)
         f_stds: NDArrayFloat = np.std(f_vals, axis=0)
@@ -1273,9 +1275,17 @@ class CrossValidation(BaseParameterTuning):
                 tl.set_fontsize(13)
             for tl in axs.get_yticklabels():
                 tl.set_fontsize(13)
+            for ii, (hp_val, f_avg) in enumerate(zip(hp_vals, f_avgs)):
+                axs.annotate(
+                    f"It: {best_iters[:, ii].mean():.1f}"
+                    + (f"\n+/- {best_iters[:, ii].std():.1f}" if self.num_averages > 0 else ""),
+                    xy=(hp_val, f_avg),
+                    ha='center',
+                )
             axs.set_xlabel(r"$\lambda$ values", fontsize=16)
             axs.set_ylabel("Loss values", fontsize=16)
             axs.yaxis.set_major_formatter(StrMethodFormatter("{x:.1e}"))
+            axs.set_xlim(hp_vals[0], hp_vals[-1])
             fig.tight_layout()
             plt.show(block=False)
 
