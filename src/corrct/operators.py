@@ -653,7 +653,7 @@ class TransformConvolutionTightFrame(BaseTransformConvolution):
         if kernels_f_matr.shape[0] == kernels_f_matr.shape[1]:
 
             emb = np.zeros(self.adj_shape)
-            slices = [slice(None)] + [slice(s) for s in self.kernels_dir.shape[2:]]
+            slices = [slice(None)] + [slice(s) for s in self.kernels_dir.shape[1:]]
             emb[tuple(slices)] = self.kernels_dir[:, 0]  # embed (grayscale)
             axes = tuple([*(range(-self.kernels_dir.ndim + 2, 0))])
             power_spectrum: NDArray = np.abs(np.fft.fftn(emb, axes=axes)) ** 2
