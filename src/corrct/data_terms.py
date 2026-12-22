@@ -464,74 +464,6 @@ class DataFidelity_l2b(DataFidelity_l2):
         ) / 2 + self.compute_data_dual_dot(dual)
 
 
-class DataFidelity_Huber(DataFidelityBase):
-    """Huber-norm data-fidelity class. Given a parameter a: l2-norm for x < a, and l1-norm for x > a."""
-
-    __data_fidelity_name__ = "Hub"
-
-    one_sigma_error: float | NDArrayFloat
-
-    def __init__(
-        self, local_error: float | NDArrayFloat, background: float | NDArrayFloat | None = None, l2_axis: int | None = None
-    ):
-        super().__init__(background=background)
-        self.local_error = local_error
-        self.l2_axis = l2_axis
-        self.one_sigma_error = 1.0
-
-    def assign_data(self, data: NDArrayFloat, sigma: float | NDArrayFloat = 1.0):
-        self.one_sigma_error = 1.0 / (1.0 + sigma * self.local_error)
-        super().assign_data(data=data, sigma=sigma)
-
-    def compute_residual_norm(self, dual: NDArrayFloat) -> float:
-        l2_points = dual <= self.local_error
-        l1_points = 1 - l2_points
-        return float(np.linalg.norm(dual[l2_points].flatten(), ord=2) ** 2 + np.linalg.norm(dual[l1_points].flatten(), ord=1))
-
-    def apply_proximal_dual(self, dual: NDArrayFloat) -> None:
-        if self.data is not None and self.sigma_data is not None:
-            dual -= self.sigma_data
-
-        dual *= self.one_sigma_error
-
-        if self.l2_axis is None:
-            dual /= np.fmax(1, np.abs(dual))
-        else:
-            dual_dir_norm_l2 = np.linalg.norm(dual, ord=2, axis=self.l2_axis, keepdims=True)
-            dual /= np.fmax(1, dual_dir_norm_l2)
-
-    def apply_proximal_primal(self, primal: NDArrayFloat, tau: float | NDArrayFloat) -> None:
-        """Not implemented: the Huber proximal in the primal has no simple closed form for general data.
-
-        The Huber function is f(x) = (1/2)||x-b||^2 if ||x-b|| <= a, else a*||x-b|| - a^2/2.
-        Its proximal is a smooth interpolation between the l2 and l1 proximals, whose
-        closed form depends on the norm of (x - b) relative to the threshold, making
-        it straightforward only for the scalar case. For vector inputs with l2_axis,
-        a Newton iteration would be required.
-
-        Raises
-        ------
-        NotImplementedError
-            Always raised; use a gradient step or PDHG instead.
-        """
-        raise NotImplementedError(
-            f"{self.__class__.__name__}.apply_proximal_primal: the Huber proximal has no simple "
-            "closed-form solution for general (possibly vector-valued) inputs. "
-            "Use a gradient step in the solver, or switch to PDHG for this data term."
-        )
-
-    def compute_primal_dual_gap(
-        self, proj_primal: NDArrayFloat, dual: NDArrayFloat, mask: NDArrayFloat | None = None
-    ) -> float:
-        if self.background is not None:
-            proj_primal = proj_primal + self.background
-        return float(
-            np.linalg.norm(self.compute_residual(proj_primal, mask), ord=2)
-            + self.compute_data_dual_dot(dual)
-            + self.local_error * np.linalg.norm(dual, ord=2)
-        )
-
-
 class DataFidelity_l1(DataFidelityBase):
     """l1-norm data-fidelity class."""
 
@@ -703,6 +635,98 @@ class DataFidelity_l1b(DataFidelity_l1):
         primal *= tau / (1.0 + tau)
         if self.data is not None:
             primal += self.data
+
+
+class DataFidelity_Huber(DataFidelity_l1):
+    """Huber-norm data-fidelity class. Given a parameter a: l2-norm for x < a, and l1-norm for x > a."""
+
+    __data_fidelity_name__ = "Hub"
+
+    delta: float | NDArrayFloat
+    one_sigma_delta: float | NDArrayFloat
+    axis_weights: NDArrayFloat | None
+
+    def __init__(
+        self,
+        delta: float | NDArrayFloat,
+        background: float | NDArrayFloat | None = None,
+        l2_axis: int | None = None,
+        axis_weights: NDArrayFloat | None = None,
+        inner_norm: int = 2,
+    ):
+        super().__init__(background=background)
+        self.delta = delta
+        self.l2_axis = l2_axis
+        self.one_sigma_delta = 1.0
+        self.inner_norm = inner_norm
+        if axis_weights is not None:
+            axis_weights = np.abs(axis_weights)
+            axis_weights = axis_weights / axis_weights.mean()
+            axis_weights = axis_weights ** (1 / inner_norm)
+
+        self.axis_weights = axis_weights
+
+    def assign_data(self, data: NDArrayFloat, sigma: float | NDArrayFloat = 1.0):
+        self.one_sigma_delta = 1.0 / (1.0 + sigma * self.delta)
+        super().assign_data(data=data, sigma=sigma)
+
+    def compute_residual_norm(self, dual: NDArrayFloat) -> float:
+        l2_points = dual <= self.delta
+        l1_points = np.logical_not(l2_points)
+        return float(
+            np.linalg.norm(dual[l2_points].flatten(), ord=2) ** 2 / (2 * self.delta)
+            + (np.linalg.norm(dual[l1_points].flatten(), ord=1) - self.delta / 2 * l1_points.sum())
+        )
+
+    def apply_proximal_dual(self, dual: NDArrayFloat, weight: float | NDArrayFloat = 1.0) -> None:
+        if self.data is not None and self.sigma_data is not None:
+            dual -= self.sigma_data
+
+        dual *= self.one_sigma_delta
+
+        if self.l2_axis is None:
+            dual /= np.fmax(weight, np.abs(dual))
+        else:
+            dual_w = dual
+            if self.axis_weights is not None:
+                weights = self.axis_weights.reshape([-1, *(1,) * (dual.ndim - 1)])
+                dual_w = dual_w / weights
+
+            dual_dir_norm_l2 = np.linalg.norm(dual_w, ord=self.inner_norm, axis=self.l2_axis, keepdims=True)
+            dual /= np.fmax(weight, dual_dir_norm_l2)
+
+        dual *= weight
+
+    def apply_proximal_primal(self, primal: NDArrayFloat, tau: float | NDArrayFloat) -> None:
+        """Not implemented: the Huber proximal in the primal has no simple closed form for general data.
+
+        The Huber function is f(x) = (1/2)||x-b||^2 if ||x-b|| <= a, else a*||x-b|| - a^2/2.
+        Its proximal is a smooth interpolation between the l2 and l1 proximals, whose
+        closed form depends on the norm of (x - b) relative to the threshold, making
+        it straightforward only for the scalar case. For vector inputs with l2_axis,
+        a Newton iteration would be required.
+
+        Raises
+        ------
+        NotImplementedError
+            Always raised; use a gradient step or PDHG instead.
+        """
+        raise NotImplementedError(
+            f"{self.__class__.__name__}.apply_proximal_primal: the Huber proximal has no simple "
+            "closed-form solution for general (possibly vector-valued) inputs. "
+            "Use a gradient step in the solver, or switch to PDHG for this data term."
+        )
+
+    def compute_primal_dual_gap(
+        self, proj_primal: NDArrayFloat, dual: NDArrayFloat, mask: NDArrayFloat | None = None
+    ) -> float:
+        if self.background is not None:
+            proj_primal = proj_primal + self.background
+        return float(
+            np.linalg.norm(self.compute_residual(proj_primal, mask), ord=2)
+            + self.compute_data_dual_dot(dual)
+            + self.delta * np.linalg.norm(dual, ord=2)
+        )
 
 
 class DataFidelity_KL(DataFidelityBase):
