@@ -10,7 +10,7 @@ from collections.abc import Mapping
 import matplotlib.pyplot as plt
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-from tqdm.auto import tqdm
+from tqdm.auto import tqdm, trange
 
 from . import fitting
 
@@ -353,6 +353,128 @@ class DetectorShiftsXC(DetectorShiftsBase):
             rel_shifts_vu[..., [ii]] = self.find_shifts_vu(ref_data_dvwu[..., [ind_ref], :], self.data_vwu[..., [ind_img], :])
 
         return rel_shifts_vu
+
+    def fit_vu_accum_drifts(self, ref_data_dvwu: NDArrayFloat | None = None) -> NDArray:
+        """Fit static image drifts.
+
+        Parameters
+        ----------
+        ref_data_dvwu : NDArrayFloat | None, optional
+            Reference image, by default None. If None, the first image in the
+            data stack will be used.
+
+        Returns
+        -------
+        NDArray
+            The shifts of the image stack.
+
+        Raises
+        ------
+        ValueError
+            When the number of reference images is either too many or not enough.
+        """
+        if ref_data_dvwu is None:
+            ref_data_dvwu = self.data_vwu[..., [0], :]
+
+        img_inds = np.arange(self.data_shapes["w"])
+        if ref_data_dvwu.shape[-2] == 1:
+            ref_inds = np.zeros_like(img_inds)
+        else:
+            ref_inds = np.arange(ref_data_dvwu.shape[-2])
+        if img_inds.size != ref_inds.size:
+            raise ValueError(
+                f"Reference images should either be 1 or as many as the data images"
+                f" ({img_inds.size}), but {ref_inds.size} were passed instead"
+            )
+
+        is_3d = self.data_shapes["v"] > 1
+        num_dims = 1 + is_3d
+        rel_shifts_vu = np.zeros((num_dims, img_inds.size))
+        for ii, (ind_ref, ind_img) in enumerate(zip(tqdm(ref_inds, desc="Computing drifts"), img_inds)):
+            rel_shifts_vu[..., [ii]] = self.find_shifts_vu(ref_data_dvwu[..., [ind_ref], :], self.data_vwu[..., [ind_img], :])
+
+        return rel_shifts_vu
+
+    def fit_vu_accum_drifts_selfconsistent(
+        self,
+        iterations: int = 10,
+        shifts_vu: NDArray | None = None,
+        batch_size: int = 10,
+        normalize_fourier: bool = False,
+        decimals: int = 1,
+    ) -> NDArray:
+        """Fit static image drifts.
+
+        Parameters
+        ----------
+        ref_data_dvwu : NDArrayFloat | None, optional
+            Reference image, by default None. If None, the first image in the
+            data stack will be used.
+
+        Returns
+        -------
+        NDArray
+            The shifts of the image stack.
+
+        Raises
+        ------
+        ValueError
+            When the number of reference images is either too many or not enough.
+        """
+        from scipy.ndimage import fourier_shift
+
+        rng = np.random.default_rng()
+        is_3d = self.data_shapes["v"] > 1
+        num_dims = 1 + is_3d
+        num_angles = len(self.angles_rad)
+
+        fft_dims = np.delete(np.arange(-len(self.data_vwu.shape), 0), -2)
+        fft_shapes = np.array(np.array(self.data_vwu.shape)[fft_dims], ndmin=1, dtype=int)
+
+        cc_coords = [np.fft.fftfreq(s, 1 / s) for s in fft_shapes]
+
+        fft_data_vwu = np.fft.rfftn(self.data_vwu, s=tuple(fft_shapes), axes=tuple(fft_dims))
+
+        if shifts_vu is None:
+            shifts_vu = np.zeros((num_dims, num_angles), dtype=np.float32)
+        else:
+            shifts_vu = shifts_vu.copy()
+
+        for ii in trange(iterations, desc="Iterations"):
+            angles_inds = rng.permutation(num_angles)
+
+            shifted_fft_stack = np.empty_like(fft_data_vwu)
+            for ii_s in range(num_angles):
+                shifted_fft_stack[..., ii_s, :] = fourier_shift(fft_data_vwu[..., ii_s, :], shift=tuple(shifts_vu[:, ii_s]))
+
+            for ii_b in trange(0, num_angles, batch_size, leave=False, desc="Batches"):
+                eval_inds = angles_inds[ii_b : ii_b + batch_size]
+                other_inds = np.delete(angles_inds, eval_inds)
+
+                partial_fft_sum = fft_data_vwu[..., other_inds, :].mean(axis=-2, keepdims=True)
+                partial_shifts_vu = shifted_fft_stack[..., eval_inds, :]
+
+                cc_f_all = partial_fft_sum * partial_shifts_vu.conj()
+
+                for ii, ii_a in enumerate(eval_inds):
+                    cc_f = cc_f_all[..., ii, :]
+                    if normalize_fourier:
+                        cc_f /= np.fmax(np.abs(cc_f), eps)
+                    cc_r: NDArrayFloat = np.fft.irfftn(cc_f).real
+
+                    f_vals, f_coords = fitting.extract_peak_region_nd(cc_r, cc_coords=cc_coords)
+                    shifts_vu[..., ii_a] += np.array([f_coords[0][1], f_coords[1][1]])
+
+                    if decimals > 0:
+                        f_vals_v = f_vals[:, 1]
+                        f_vals_u = f_vals[1, :]
+
+                        sub_pixel_v = fitting.refine_max_position_1d(f_vals_v, decimals=decimals)
+                        sub_pixel_u = fitting.refine_max_position_1d(f_vals_u, decimals=decimals)
+
+                        shifts_vu[..., ii_a] += [sub_pixel_v, sub_pixel_u]
+
+        return shifts_vu
 
     def fit_vu(self, fit_l1: bool = False) -> NDArray:
         """Compute the pre-alignment vertical and horizontal shifts, using cross-correlation.
