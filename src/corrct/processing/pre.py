@@ -453,7 +453,7 @@ def destripe_wlf_vwu(
 def compute_eigen_flats(
     trans_wvu: NDArray,
     flats_wvu: NDArray | None = None,
-    darks_wvu: NDArray | None = None,
+    darks_wvu: NDArray | float | None = None,
     ndim: int = 2,
     plot: bool = False,
 ) -> tuple[NDArray, NDArray]:
@@ -489,7 +489,7 @@ def compute_eigen_flats(
     stack_imgs = np.concatenate(stack_imgs)
 
     if darks_wvu is not None:
-        if darks_wvu.ndim > 2:
+        if isinstance(darks_wvu, np.ndarray) and darks_wvu.ndim > 2:
             darks_wvu = darks_wvu.mean(axis=tuple(np.arange(darks_wvu.ndim - 2)))
         stack_imgs = np.fmax(stack_imgs - darks_wvu, np.finfo(np.float32).eps)
 
