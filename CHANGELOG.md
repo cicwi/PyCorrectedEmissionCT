@@ -6,6 +6,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 [Unreleased]: https://www.github.com/cicwi/corrct/compare/v3.0.0...develop
 
+## Unreleased
+### Added
+- Processing: detector blur estimation from the noise auto-correlation, and noise decorrelation (new module `blur`)
+
 ## 3.0.0 - 2026-07-24
 ### Added
 - Cone-beam geometry calibration (PR #21)
