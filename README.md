@@ -17,7 +17,7 @@ This package provides the following functionality:
   - Simultaneous Algebraic Reconstruction Technique (**SART**).
   - Primal-dual optimization from Chambolle-Pock (Primal-Dual Hybrid Gradient - **PDHG**), with:
     * Various data fitting terms, including **Gaussian and Poisson noise** modelling.
-    * Various optional regularization terms, including: **TV-min**, l1-min, laplacian, and **wavelet** l1-min.
+    * Various optional regularization terms, including: **TV-min**, l1-min, laplacian, **wavelet** l1-min, and **learned filters** (tight Parseval frames).
     * Multi-channel (collaborative) regularization terms, like: **TNV** (Total Nuclear Variation).
   - Fast Iterative Shrinkage-Thresholding Algorithm (FISTA).
   - Filtered Back-Projection (**FBP**), and its data-dependent filter learning variant

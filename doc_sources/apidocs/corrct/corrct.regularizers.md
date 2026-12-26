@@ -75,6 +75,10 @@
   - ```{autodoc2-docstring} corrct.regularizers.Regularizer_l1
     :summary:
     ```
+* - {py:obj}`Regularizer_TPF <corrct.regularizers.Regularizer_TPF>`
+  - ```{autodoc2-docstring} corrct.regularizers.Regularizer_TPF
+    :summary:
+    ```
 * - {py:obj}`Regularizer_swl <corrct.regularizers.Regularizer_swl>`
   - ```{autodoc2-docstring} corrct.regularizers.Regularizer_swl
     :summary:
@@ -743,6 +747,87 @@ Bases: {py:obj}`corrct.regularizers.BaseRegularizer`
 :canonical: corrct.regularizers.Regularizer_l1.apply_proximal_primal
 
 ```{autodoc2-docstring} corrct.regularizers.Regularizer_l1.apply_proximal_primal
+```
+
+````
+
+`````
+
+`````{py:class} Regularizer_TPF(weight: float | numpy.typing.NDArray, filters: numpy.typing.NDArray, axes: collections.abc.Sequence[int] | numpy.typing.NDArray | None = None, pad_on_demand: typing.Literal[constant, edge, reflect, symmetric, wrap] = 'edge', upd_mask: numpy.typing.NDArray | None = None, isotropic: bool = True, min_approx: bool = False)
+:canonical: corrct.regularizers.Regularizer_TPF
+
+Bases: {py:obj}`corrct.regularizers.BaseRegularizer`
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_TPF
+```
+
+```{rubric} Initialization
+```
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_TPF.__init__
+```
+
+````{py:attribute} __reg_name__
+:canonical: corrct.regularizers.Regularizer_TPF.__reg_name__
+:value: >
+   'tpf'
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_TPF.__reg_name__
+```
+
+````
+
+````{py:attribute} op
+:canonical: corrct.regularizers.Regularizer_TPF.op
+:type: corrct.operators.TransformConvolutionTightFrame | None
+:value: >
+   None
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_TPF.op
+```
+
+````
+
+````{py:method} info() -> str
+:canonical: corrct.regularizers.Regularizer_TPF.info
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_TPF.info
+```
+
+````
+
+````{py:method} _get_filter_weights(weight: numpy.typing.NDArray) -> numpy.typing.NDArray
+:canonical: corrct.regularizers.Regularizer_TPF._get_filter_weights
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_TPF._get_filter_weights
+```
+
+````
+
+````{py:method} initialize_sigma_tau(primal: numpy.typing.NDArray) -> float | numpy.typing.NDArray
+:canonical: corrct.regularizers.Regularizer_TPF.initialize_sigma_tau
+
+````
+
+````{py:method} update_dual(dual: numpy.typing.NDArray, primal: numpy.typing.NDArray) -> None
+:canonical: corrct.regularizers.Regularizer_TPF.update_dual
+
+````
+
+````{py:method} apply_proximal_dual(dual: numpy.typing.NDArray) -> None
+:canonical: corrct.regularizers.Regularizer_TPF.apply_proximal_dual
+
+````
+
+````{py:method} compute_update_primal(dual: numpy.typing.NDArray) -> numpy.typing.NDArray
+:canonical: corrct.regularizers.Regularizer_TPF.compute_update_primal
+
+````
+
+````{py:method} apply_proximal_primal(primal: numpy.typing.NDArray, tau: float | numpy.typing.NDArray) -> None
+:canonical: corrct.regularizers.Regularizer_TPF.apply_proximal_primal
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_TPF.apply_proximal_primal
 ```
 
 ````

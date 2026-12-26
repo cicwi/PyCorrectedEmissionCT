@@ -185,6 +185,10 @@ with cct.projectors.ProjectorUncorrected(vol_shape_xy, angles_rad) as p:
     vol, _ = solver_pdhg(p, sino, iterations=100)
 ```
 
+It is also possible to use custom filters, including filters that are learned
+from data. We refer to the dedicated
+[learned filters regularization](tight_frame_regularization.md) page.
+
 ### Data fidelity terms
 
 The PDHG algorithm supports various data fidelity terms. They can be found in

@@ -16,6 +16,7 @@ Contents:
    physics_model
    attenuation_tutorial
    param_tuning
+   tight_frame_regularization
    alignment_tools
    cone_beam_calibration_tutorial
    apidocs/index

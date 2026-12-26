@@ -35,8 +35,16 @@
   - ```{autodoc2-docstring} corrct.operators.TransformDiagonalScaling
     :summary:
     ```
+* - {py:obj}`BaseTransformConvolution <corrct.operators.BaseTransformConvolution>`
+  - ```{autodoc2-docstring} corrct.operators.BaseTransformConvolution
+    :summary:
+    ```
 * - {py:obj}`TransformConvolution <corrct.operators.TransformConvolution>`
   - ```{autodoc2-docstring} corrct.operators.TransformConvolution
+    :summary:
+    ```
+* - {py:obj}`TransformConvolutionTightFrame <corrct.operators.TransformConvolutionTightFrame>`
+  - ```{autodoc2-docstring} corrct.operators.TransformConvolutionTightFrame
     :summary:
     ```
 * - {py:obj}`BaseWaveletTransform <corrct.operators.BaseWaveletTransform>`
@@ -341,7 +349,7 @@ Bases: {py:obj}`corrct.operators.BaseTransform`
 
 `````
 
-`````{py:class} TransformDiagonalScaling(x_shape: numpy.typing.ArrayLike | numpy.typing.NDArray, scale: numpy.typing.ArrayLike | numpy.typing.NDArray)
+`````{py:class} TransformDiagonalScaling(x_shape: collections.abc.Sequence[int] | numpy.typing.NDArray, scale: float | collections.abc.Sequence[float] | numpy.typing.NDArray)
 :canonical: corrct.operators.TransformDiagonalScaling
 
 Bases: {py:obj}`corrct.operators.BaseTransform`
@@ -386,10 +394,115 @@ Bases: {py:obj}`corrct.operators.BaseTransform`
 
 `````
 
-`````{py:class} TransformConvolution(x_shape: numpy.typing.ArrayLike, kernel: numpy.typing.ArrayLike, pad_mode: str = 'edge', is_symm: bool = True, flip_adjoint: bool = False)
-:canonical: corrct.operators.TransformConvolution
+`````{py:class} BaseTransformConvolution(x_shape: collections.abc.Sequence[int] | numpy.typing.NDArray, kernels: numpy.typing.NDArray, pad_mode: typing.Literal[constant, edge, reflect, symmetric, wrap] = 'edge', backend: typing.Literal[torch, scipy] = 'torch' if __has_torch__ else 'scipy')
+:canonical: corrct.operators.BaseTransformConvolution
 
 Bases: {py:obj}`corrct.operators.BaseTransform`
+
+```{autodoc2-docstring} corrct.operators.BaseTransformConvolution
+```
+
+```{rubric} Initialization
+```
+
+```{autodoc2-docstring} corrct.operators.BaseTransformConvolution.__init__
+```
+
+````{py:attribute} kernels_dir
+:canonical: corrct.operators.BaseTransformConvolution.kernels_dir
+:type: numpy.typing.NDArray
+:value: >
+   None
+
+```{autodoc2-docstring} corrct.operators.BaseTransformConvolution.kernels_dir
+```
+
+````
+
+````{py:attribute} kernels_adj
+:canonical: corrct.operators.BaseTransformConvolution.kernels_adj
+:type: numpy.typing.NDArray
+:value: >
+   None
+
+```{autodoc2-docstring} corrct.operators.BaseTransformConvolution.kernels_adj
+```
+
+````
+
+````{py:attribute} pad_mode
+:canonical: corrct.operators.BaseTransformConvolution.pad_mode
+:type: str
+:value: >
+   None
+
+```{autodoc2-docstring} corrct.operators.BaseTransformConvolution.pad_mode
+```
+
+````
+
+````{py:attribute} backend
+:canonical: corrct.operators.BaseTransformConvolution.backend
+:type: str
+:value: >
+   None
+
+```{autodoc2-docstring} corrct.operators.BaseTransformConvolution.backend
+```
+
+````
+
+````{py:attribute} num_filters
+:canonical: corrct.operators.BaseTransformConvolution.num_filters
+:type: int
+:value: >
+   None
+
+```{autodoc2-docstring} corrct.operators.BaseTransformConvolution.num_filters
+```
+
+````
+
+````{py:method} _set_kernels(kernels: numpy.typing.NDArray) -> None
+:canonical: corrct.operators.BaseTransformConvolution._set_kernels
+
+```{autodoc2-docstring} corrct.operators.BaseTransformConvolution._set_kernels
+```
+
+````
+
+````{py:method} absolute() -> corrct.operators.BaseTransformConvolution
+:canonical: corrct.operators.BaseTransformConvolution.absolute
+
+```{autodoc2-docstring} corrct.operators.BaseTransformConvolution.absolute
+```
+
+````
+
+````{py:method} _get_padding() -> list[tuple[int, int]]
+:canonical: corrct.operators.BaseTransformConvolution._get_padding
+
+```{autodoc2-docstring} corrct.operators.BaseTransformConvolution._get_padding
+```
+
+````
+
+````{py:method} _op_direct(x: numpy.typing.NDArray) -> numpy.typing.NDArray
+:canonical: corrct.operators.BaseTransformConvolution._op_direct
+
+````
+
+````{py:method} _op_adjoint(x: numpy.typing.NDArray) -> numpy.typing.NDArray
+:canonical: corrct.operators.BaseTransformConvolution._op_adjoint
+
+````
+
+`````
+
+`````{py:class} TransformConvolution(x_shape: collections.abc.Sequence[int] | numpy.typing.NDArray, kernel: numpy.typing.NDArray, pad_mode: typing.Literal[constant, edge, reflect, symmetric, wrap] = 'edge', is_symm: bool = True, backend: typing.Literal[torch, scipy] = 'torch' if __has_torch__ else 'scipy')
+:canonical: corrct.operators.TransformConvolution
+
+Bases: {py:obj}`corrct.operators.BaseTransformConvolution`
 
 ```{autodoc2-docstring} corrct.operators.TransformConvolution
 ```
@@ -399,28 +512,6 @@ Bases: {py:obj}`corrct.operators.BaseTransform`
 
 ```{autodoc2-docstring} corrct.operators.TransformConvolution.__init__
 ```
-
-````{py:attribute} kernel
-:canonical: corrct.operators.TransformConvolution.kernel
-:type: numpy.typing.NDArray
-:value: >
-   None
-
-```{autodoc2-docstring} corrct.operators.TransformConvolution.kernel
-```
-
-````
-
-````{py:attribute} pad_mode
-:canonical: corrct.operators.TransformConvolution.pad_mode
-:type: str
-:value: >
-   None
-
-```{autodoc2-docstring} corrct.operators.TransformConvolution.pad_mode
-```
-
-````
 
 ````{py:attribute} is_symm
 :canonical: corrct.operators.TransformConvolution.is_symm
@@ -433,41 +524,6 @@ Bases: {py:obj}`corrct.operators.BaseTransform`
 
 ````
 
-````{py:attribute} flip_adjoint
-:canonical: corrct.operators.TransformConvolution.flip_adjoint
-:type: bool
-:value: >
-   None
-
-```{autodoc2-docstring} corrct.operators.TransformConvolution.flip_adjoint
-```
-
-````
-
-````{py:method} absolute() -> corrct.operators.TransformConvolution
-:canonical: corrct.operators.TransformConvolution.absolute
-
-```{autodoc2-docstring} corrct.operators.TransformConvolution.absolute
-```
-
-````
-
-````{py:method} _pad_valid(x: numpy.typing.NDArray) -> tuple[numpy.typing.NDArray, numpy.typing.NDArray]
-:canonical: corrct.operators.TransformConvolution._pad_valid
-
-```{autodoc2-docstring} corrct.operators.TransformConvolution._pad_valid
-```
-
-````
-
-````{py:method} _crop_valid(x: numpy.typing.NDArray, pad_width: numpy.typing.NDArray) -> numpy.typing.NDArray
-:canonical: corrct.operators.TransformConvolution._crop_valid
-
-```{autodoc2-docstring} corrct.operators.TransformConvolution._crop_valid
-```
-
-````
-
 ````{py:method} _op_direct(x: numpy.typing.NDArray) -> numpy.typing.NDArray
 :canonical: corrct.operators.TransformConvolution._op_direct
 
@@ -475,6 +531,58 @@ Bases: {py:obj}`corrct.operators.BaseTransform`
 
 ````{py:method} _op_adjoint(x: numpy.typing.NDArray) -> numpy.typing.NDArray
 :canonical: corrct.operators.TransformConvolution._op_adjoint
+
+````
+
+````{py:property} kernel
+:canonical: corrct.operators.TransformConvolution.kernel
+:type: numpy.typing.NDArray
+
+```{autodoc2-docstring} corrct.operators.TransformConvolution.kernel
+```
+
+````
+
+`````
+
+`````{py:class} TransformConvolutionTightFrame(x_shape: collections.abc.Sequence[int] | numpy.typing.NDArray, kernels: numpy.typing.NDArray, pad_mode: typing.Literal[constant, edge, reflect, symmetric, wrap] = 'edge', backend: typing.Literal[torch, scipy] = 'torch' if __has_torch__ else 'scipy', axes: collections.abc.Sequence[int] | numpy.typing.NDArray | None = None)
+:canonical: corrct.operators.TransformConvolutionTightFrame
+
+Bases: {py:obj}`corrct.operators.BaseTransformConvolution`
+
+```{autodoc2-docstring} corrct.operators.TransformConvolutionTightFrame
+```
+
+```{rubric} Initialization
+```
+
+```{autodoc2-docstring} corrct.operators.TransformConvolutionTightFrame.__init__
+```
+
+````{py:method} _expand_kernels(kernels: numpy.typing.NDArray, num_dims: int, axes: collections.abc.Sequence[int] | numpy.typing.NDArray | None) -> numpy.typing.NDArray
+:canonical: corrct.operators.TransformConvolutionTightFrame._expand_kernels
+:staticmethod:
+
+```{autodoc2-docstring} corrct.operators.TransformConvolutionTightFrame._expand_kernels
+```
+
+````
+
+````{py:property} frame_bound
+:canonical: corrct.operators.TransformConvolutionTightFrame.frame_bound
+:type: int
+
+```{autodoc2-docstring} corrct.operators.TransformConvolutionTightFrame.frame_bound
+```
+
+````
+
+````{py:property} is_complete
+:canonical: corrct.operators.TransformConvolutionTightFrame.is_complete
+:type: bool
+
+```{autodoc2-docstring} corrct.operators.TransformConvolutionTightFrame.is_complete
+```
 
 ````
 
