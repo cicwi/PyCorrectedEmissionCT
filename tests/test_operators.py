@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import scipy.signal as spsig
 
-from corrct import operators, testing
+from corrct import operators, regularizers, solvers, testing
 
 eps = float(np.finfo(np.float32).eps)
 
@@ -69,6 +69,29 @@ class TestTransformGradient:
 
         de = np.reshape(de, D.dir_shape)
         assert np.allclose(d0, de, atol=eps)
+
+
+class TestTransformIdentity:
+    """Tests for the TransformIdentity class in `corrct.operators` package."""
+
+    def test_000_no_aliasing(self):
+        """Test that the results do not share memory with the inputs."""
+        x = np.random.rand(8, 8)
+        op = operators.TransformIdentity(x.shape)
+
+        for y in (op(x), op.T(x)):
+            assert np.array_equal(x, y)
+            assert not np.shares_memory(x, y)
+
+    def test_001_pdhg_l1_shrinkage(self):
+        """Test that PDHG solves l1-min denoising correctly (i.e., soft-thresholding by the regularizer weight)."""
+        weight = 0.25
+        b = np.random.rand(16, 16).astype(np.float32) + 1
+
+        solver = solvers.PDHG(regularizer=regularizers.Regularizer_l1(weight), leave_progress=False)
+        x, _ = solver(operators.TransformIdentity(b.shape), b, 200)
+
+        assert np.allclose(x, b - weight, atol=1e-3)
 
 
 @pytest.mark.usefixtures("bootstrap_base")

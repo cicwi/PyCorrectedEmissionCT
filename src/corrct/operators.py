@@ -378,10 +378,11 @@ class TransformIdentity(BaseTransform):
         super().__init__()
 
     def _op_direct(self, x: NDArray) -> NDArray:
-        return x
+        # Always return a new array, like all the other operators: the solvers modify the results of the operators in-place
+        return x.copy()
 
     def _op_adjoint(self, x: NDArray) -> NDArray:
-        return x
+        return x.copy()
 
 
 class TransformDiagonalScaling(BaseTransform):
