@@ -8,6 +8,8 @@ and ESRF - The European Synchrotron, Grenoble, France
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from typing import Literal
+from warnings import warn
 
 import numpy as np
 import scipy.ndimage as spimg
@@ -585,9 +587,45 @@ class Regularizer_l1(BaseRegularizer):
 
 
 class Regularizer_TPF(BaseRegularizer):
-    """Tight Parseval frame regularized (custom filters)."""
+    r"""Tight Parseval frame (TPF) regularizer. It promotes sparsity in the domain of a custom (e.g., learned) filterbank.
+
+    It implements :math:`\sum_i w_i \lVert q_i * x \rVert_1` (``isotropic=False``), or
+    :math:`\lVert \sqrt{\sum_i (w_i (q_i * x))^2} \rVert_1` (``isotropic=True``), where :math:`q_i` are the filters, and
+    :math:`w_i` their weights.
+
+    Parameters
+    ----------
+    weight : float | NDArray
+        The weight of the regularizer. Either one value for all the filters, or one value per filter.
+    filters : NDArray
+        The filters, with shape: [num_filters, *filter_shape]. They should be orthonormal.
+    axes : Sequence[int] | NDArray | None, optional
+        The axes over which to apply the filters. There should be one for each filter dimension.
+        If None, it uses the last ones. The default is None.
+    pad_on_demand : Literal["constant", "edge", "reflect", "symmetric", "wrap"], optional
+        The padding mode of the convolutions. The default is "edge".
+    upd_mask : NDArray | None, optional
+        The mask of the pixels to regularize. The default is None.
+    isotropic : bool, optional
+        Whether to use the l21-norm across the filters (True), instead of the l1-norm (False). The default is True.
+    min_approx : bool, optional
+        Whether to also minimize the response of the constant (0-frequency) filter, i.e., the approximation coefficients.
+        If False, the weight of the constant filter is set to 0. The default is False.
+
+    Notes
+    -----
+    Different types of solvers have different requirements on the filters:
+
+    - Primal-dual methods (i.e., PDHG) accept both complete and incomplete sets of filters.
+    - Methods based on the primal proximal (i.e., FISTA) require complete sets, which have as many filters as the number of
+      pixels in each filter. They include the constant filter, regardless of the value of `min_approx`.
+
+    The constant filter is identified from its coefficients, so its position in the set does not matter.
+    """
 
     __reg_name__ = "tpf"
+
+    op: operators.TransformConvolutionTightFrame | None
 
     def info(self) -> str:
         """
@@ -605,66 +643,107 @@ class Regularizer_TPF(BaseRegularizer):
         weight: float | NDArray,
         filters: NDArray,
         axes: Sequence[int] | NDArray | None = None,
-        pad_on_demand: str = "edge",
+        pad_on_demand: Literal["constant", "edge", "reflect", "symmetric", "wrap"] = "edge",
         upd_mask: NDArray | None = None,
         isotropic: bool = True,
+        min_approx: bool = False,
     ):
-        if isotropic:
-            norm = dt.DataFidelity_l21w(weight)
-        else:
-            norm = dt.DataFidelity_l1()
-        super().__init__(weight=weight, norm=norm, upd_mask=upd_mask)
-        self.filters = filters
-
-        ndims = len(self.filters.shape) - 1
-        if axes is None:
-            axes = np.arange(-ndims, 0, dtype=int)
-        elif not ndims == len(axes):
-            raise ValueError(
-                "If you specify axes, they should match the number of filter dimensions."
-                f"Got {self.filters.shape[0]} filters of shape {self.filters.shape[1:]}, and axes {axes}."
-            )
-        self.ndims = ndims
-        self.axes = tuple(axes)
-
+        super().__init__(weight=weight, norm=dt.DataFidelity_l21() if isotropic else dt.DataFidelity_l1(), upd_mask=upd_mask)
+        self.filters = np.array(filters)
+        self.isotropic = isotropic
+        self.min_approx = min_approx
         self.pad_on_demand = pad_on_demand
 
-        self.weight = self.weight.reshape([-1, *(1,) * ndims]).astype(np.float32)
+        self.ndims = self.filters.ndim - 1
+        if axes is None:
+            axes = np.arange(-self.ndims, 0, dtype=int)
+        elif self.ndims != len(axes):
+            raise ValueError(
+                "If you specify axes, they should match the number of filter dimensions."
+                f" Got {self.filters.shape[0]} filters of shape {self.filters.shape[1:]}, and axes {axes}."
+            )
+        self.axes = tuple(axes)
+
+        self.weight = self._get_filter_weights(self.weight)
+
+    def _get_filter_weights(self, weight: NDArray) -> NDArray:
+        num_filters = len(self.filters)
+        if weight.size not in (1, num_filters):
+            raise ValueError(
+                f"Expected either 1 weight, or 1 weight per filter ({num_filters}), but got {weight.size} weights."
+            )
+
+        filter_weights = np.empty(num_filters, dtype=np.float32)
+        filter_weights[:] = weight.flatten()
+
+        if not self.min_approx:
+            # The filters have unit norm, so the fraction of the energy at the 0-frequency is 1 for the constant filter
+            fraction_0_freq = self.filters.reshape([num_filters, -1]).sum(axis=-1) ** 2 / np.prod(self.filters.shape[1:])
+            is_constant = fraction_0_freq > 1 - 1e-4
+
+            if np.any(is_constant):
+                if weight.size > 1 and np.any(filter_weights[is_constant] != 0):
+                    warn(
+                        f"{self.__class__.__name__}: ignoring the non-zero weight of the constant filter"
+                        f" ({filter_weights[is_constant].max():g}). Use `min_approx=True` to regularize it."
+                    )
+                filter_weights[is_constant] = 0
+            elif np.any(fraction_0_freq[filter_weights != 0] > 1e-4):
+                warn(
+                    f"{self.__class__.__name__}: there is no constant filter in the set, but the other filters do not have"
+                    " zero mean. The mean of the solution will be regularized, despite `min_approx=False`."
+                )
+
+        return filter_weights
 
     def initialize_sigma_tau(self, primal: NDArray) -> float | NDArray:
         self._check_primal(primal)
 
-        self.op = operators.TransformConvolutionTightFrame(primal.shape, self.filters, pad_mode=self.pad_on_demand)
-
-        # # Check spectral coverage
-        # # Compute the sum of the squared magnitudes of the filters in the frequency domain
-        # filters_fft = np.fft.fftn(self.filters, axes=self.axes)
-        # sum_squared_magnitudes = np.sum(np.abs(filters_fft) ** 2, axis=0)
-
-        # # Check if the sum of squared magnitudes is approximately constant (within a tolerance)
-        # # We use a relative tolerance of 1e-6 and an absolute tolerance of 1e-8
-        # if not np.allclose(sum_squared_magnitudes, sum_squared_magnitudes[0], rtol=1e-5, atol=1e-6):
-        #     raise ValueError("The provided filters do not provide full spectral coverage.")
+        self.op = operators.TransformConvolutionTightFrame(
+            primal.shape, self.filters, pad_mode=self.pad_on_demand, axes=self.axes
+        )
 
         self.sigma = 1.0
         self.norm.assign_data(None, sigma=self.sigma)
 
-        tau = len(self.filters)
-        if not isinstance(self.norm, dt.DataFidelity_l1):
-            tau *= self.weight
+        filter_weights = self.weight.reshape([-1, *(1,) * primal.ndim])
+        if self.isotropic:
+            # The per-filter weights cannot be extracted from the l2-norm. We instead scale the filter responses, so that the
+            # threshold is the same for all of them
+            self._threshold = float(self.weight.max())
+            self._filter_scale = filter_weights / self._threshold if self._threshold > 0 else np.ones_like(filter_weights)
+        else:
+            self._threshold = filter_weights
+            self._filter_scale = np.ones_like(filter_weights)
+
+        # This is the upper bound of the (squared) operator norm. It does not decrease when removing filters from the set.
+        tau = float(self.op.frame_bound)
         if self.upd_mask is not None:
             tau = tau * self.upd_mask
         return tau
 
+    def update_dual(self, dual: NDArray, primal: NDArray) -> None:
+        if self.op is None:
+            raise ValueError("Regularizer not initialized! Please use method: `initialize_sigma_tau`.")
+
+        dual += self.sigma * self._filter_scale * self.op(primal)
+
+    def apply_proximal_dual(self, dual: NDArray) -> None:
+        self.norm.apply_proximal_dual(dual, self._threshold)
+
+    def compute_update_primal(self, dual: NDArray) -> NDArray:
+        return super().compute_update_primal(self._filter_scale * dual)
+
     def apply_proximal_primal(self, primal: NDArray, tau: float | NDArray) -> None:
-        """Apply prox_{tau * weight * g} in the primal domain for the tight Parseval frame regularizer.
+        r"""Apply the proximal of the regularizer in the primal domain, in-place.
 
-        The tight Parseval frame transform is unitary, so the proximal of
-        weight * ||W .||_{norm} separates in the frame domain:
+        For complete frames, we have :math:`W^T W = N I`, where :math:`W` is the frame operator, and :math:`N` is the frame
+        bound (i.e., the number of pixels of each filter). The proximal is then computed as:
 
-            prox(x) = W^{-1} * prox_{tau * weight * ||.||_norm}(W * x)
+        .. math::
+            \mathrm{prox}(x) = x + \frac{1}{N} W^T \left( \mathrm{prox}_{N \tau w \lVert \cdot \rVert} (W x) - W x \right)
 
-        where W is TransformConvolutionTightFrame.
+        which leaves `x` untouched where the filter responses are not thresholded, including the borders.
 
         Parameters
         ----------
@@ -676,20 +755,35 @@ class Regularizer_TPF(BaseRegularizer):
         Raises
         ------
         ValueError
-            When the regularizer has not been initialized.
+            When the regularizer has not been initialized, or when the frame is not complete.
+
+        Notes
+        -----
+        The frame is redundant, so this is an approximation of the exact proximal: It is the average over the proximals of the
+        orthonormal transforms, that are obtained by shifting the grid of non-overlapping patches with the size of the filters.
         """
         if self.op is None:
             raise ValueError("Regularizer not initialized! Please use method: `initialize_sigma_tau`.")
+        if not self.op.is_complete:
+            raise ValueError(
+                f"{self.__class__.__name__}.apply_proximal_primal requires a complete frame, but we only have"
+                f" {self.op.num_filters} filters out of {self.op.frame_bound}. Please provide all the filters (including the"
+                " constant one, which is not regularized by default), or use PDHG."
+            )
 
-        # Forward tight Parseval frame transform: coeffs shape is (n_filters, *x_shape)
         coeffs = self.op(primal)
 
-        # Apply the proximal (soft-threshold)
-        threshold = tau * self.weight
-        self.norm.apply_proximal_primal(coeffs, threshold)
+        threshold = self.op.frame_bound * tau * self.weight.reshape([-1, *(1,) * primal.ndim])
+        coeffs_thr = coeffs.copy()
+        if self.isotropic:
+            dt._group_soft_threshold(coeffs_thr, threshold)
+        else:
+            dt._soft_threshold(coeffs_thr, threshold)
 
-        # Inverse transform back to primal domain
-        primal[:] = self.op.T(coeffs)
+        update = self.op.T(coeffs_thr - coeffs) / self.op.frame_bound
+        if self.upd_mask is not None:
+            update *= self.upd_mask
+        primal += update
 
 
 class Regularizer_swl(BaseRegularizer):

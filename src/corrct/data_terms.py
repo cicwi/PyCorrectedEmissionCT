@@ -28,6 +28,45 @@ def _soft_threshold(values: NDArrayFloat, threshold: float | NDArrayFloat) -> No
     values[:] = values_sign * np.fmax(values_abs - threshold, 0.0)
 
 
+def _group_soft_threshold(values: NDArrayFloat, threshold: NDArrayFloat, max_iterations: int = 20, tol: float = 1e-6) -> None:
+    """Apply the group soft-threshold along the first axis, with a different threshold for each member of the group.
+
+    It is the proximal of: ||threshold * values||_2, where the norm is computed along the first axis.
+    When the non-zero thresholds are all equal, the solution is found with one iteration.
+
+    Parameters
+    ----------
+    values : NDArrayFloat
+        The values to threshold in-place.
+    threshold : NDArrayFloat
+        The thresholds. Values with threshold equal to 0 are left untouched.
+    max_iterations : int, optional
+        The maximum number of Newton iterations. The default is 20.
+    tol : float, optional
+        The relative tolerance on the solution. The default is 1e-6.
+    """
+    threshold = np.broadcast_to(threshold, values.shape)
+    thr_2 = threshold**2
+    val_thr = values * threshold
+
+    # The solution is: values * s / (s + thr_2), where s is the root of: ||val_thr / (s + thr_2)||_2 = 1
+    # This lower bound of the root is exact when the non-zero thresholds are all equal
+    s = np.fmax(np.linalg.norm(val_thr, axis=0) - thr_2.max(axis=0), 0.0)
+
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        for _ in range(max_iterations):
+            ratio_2 = np.nan_to_num(val_thr / (s + thr_2), posinf=0.0, neginf=0.0) ** 2
+            norm_2 = ratio_2.sum(axis=0)
+            slope = np.nan_to_num(ratio_2 / (s + thr_2), posinf=0.0).sum(axis=0)
+            step = np.nan_to_num(norm_2 * (np.sqrt(norm_2) - 1) / slope, posinf=0.0, neginf=0.0)
+            s = np.fmax(s + step, 0.0)
+            if np.all(np.abs(step) <= tol * s):
+                break
+        shrinkage = np.where(threshold > 0, s / (s + thr_2), 1.0)
+
+    values *= shrinkage
+
+
 class DataFidelityBase(ABC):
     """Define the DataFidelity classes interface."""
 
