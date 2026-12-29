@@ -1,7 +1,7 @@
 # Learned filters (tight Parseval frame) regularization
 
-The [`Regularizer_TPF`](#regularizers.Regularizer_TPF) regularizer promotes
-sparsity in the domain of a custom set of convolution filters (filterbank).
+The [`Regularizer_TPF`](#regularizers.Regularizer_TPF) family of regularizers
+promotes sparsity in the domain of a custom set of convolution filters (filterbank).
 These filters can be learned from data, which results in convex regularizers
 that are adapted to the type of images to reconstruct. The approach is described
 in [1].
@@ -15,14 +15,18 @@ $$
 \hat{x} = \underset{x}{\operatorname{argmin}} \frac{1}{2} \lVert A x - b \rVert_2^2 + R(x)
 $$
 
-where the regularization term is one of the following, depending on the
-`isotropic` parameter:
+where the regularization term $R(x)$ depends on the chosen regularizer:
 
-* `isotropic=True` (default): $R(x) = \sum_j \sqrt{\sum_i (w_i (q_i * x)_j)^2}$
-* `isotropic=False`: $R(x) = \sum_j \sum_i w_i \lvert (q_i * x)_j \rvert$
+| Regularizer | $R(x)$ |
+| --- | --- |
+| [`Regularizer_l1TPF`](#regularizers.Regularizer_l1TPF) | $\sum_j \sum_i w_i \lvert (q_i * x)_j \rvert$ |
+| [`Regularizer_l21TPF`](#regularizers.Regularizer_l21TPF) | $\sum_j \sqrt{\sum_i (w_i (q_i * x)_j)^2}$ |
+| [`Regularizer_HubTPF`](#regularizers.Regularizer_HubTPF) | The l1-norm, but smooth around 0 |
 
 The index $j$ runs over the pixels of the image, and $w_i$ are the weights of the
-filters.
+filters. They all derive from the base class
+[`Regularizer_TPF`](#regularizers.Regularizer_TPF), which accepts other l1-based
+norms, through its parameter `norm`.
 
 The filters are required to be **orthonormal**. When there are as many filters as
 pixels in each filter ($M = N$), we call the frame **complete**. For complete
@@ -50,7 +54,7 @@ filters = np.einsum("ij,kl->ikjl", dct_1d, dct_1d).reshape((-1, filter_size, fil
 The regularizer is then used like any other one:
 
 ```python
-reg_tpf = cct.regularizers.Regularizer_TPF(1e-2, filters)
+reg_tpf = cct.regularizers.Regularizer_l1TPF(1e-2, filters)
 
 solver_pdhg = cct.solvers.PDHG(regularizer=reg_tpf)
 
@@ -72,6 +76,18 @@ removed. Given a trained (single channel) `filterbank`, we have:
 filters = filterbank.get_kernels().detach().cpu().numpy()[:, 0]
 ```
 
+## Choice of the norm
+
+The l1-norm is the recommended choice. It treats each filter response
+independently, so the regularization adapts to the shape of the filters.
+
+The l21-norm groups all the filter responses of each pixel together. It only
+makes sense with **different weights for each filter**. In fact, when a complete
+frame has the same weight for all its (non-constant) filters, the sum of the
+squared responses is simply the energy of the image patch, minus its average.
+This is the same for any set of orthonormal filters, so learning them has no
+effect.
+
 ## Weights, and the constant filter
 
 The `weight` parameter accepts either one value for all the filters, or one value
@@ -80,8 +96,8 @@ per filter.
 Complete frames contain a constant filter, whose response is the local average of
 the image (i.e., the approximation coefficients, in the wavelets terminology).
 Regularizing it reduces the average value of the reconstruction. Moreover, its
-response is usually much larger than the others, so it dominates the
-isotropic norm, and it prevents the other responses from being regularized.
+response is usually much larger than the others, so it dominates the l21-norm,
+and it prevents the other responses from being regularized.
 For these reasons, its weight is set to 0 by default. It can be regularized by
 passing `min_approx=True`:
 
@@ -105,6 +121,8 @@ This is the opposite of the default behavior of the wavelet regularizers, where
 | [`PDHG`](#solvers.PDHG) | Any orthonormal set | Exact |
 | [`FISTA`](#solvers.FISTA) | Complete set, including the constant filter | Approximated |
 
+The Huber norm is only supported by PDHG.
+
 FISTA applies the regularization directly to the image, through the proximal
 operator of $R(x)$. This operation needs to go back from the filter responses to
 the image, so it requires a complete frame. An error is raised, otherwise.
@@ -114,7 +132,7 @@ operator. We use the average of the proximal operators of the $N$ orthonormal
 transforms, which are obtained by dividing the image in non-overlapping patches,
 and by shifting the grid of the patches. The solutions of FISTA and PDHG will
 then be similar, but not identical. The difference is usually larger for
-`isotropic=False`. When in doubt, use PDHG.
+the l1-norm. When in doubt, use PDHG.
 
 :::{warning}
 The weights of FISTA and PDHG are not interchangeable, for any regularizer. FISTA
@@ -150,7 +168,7 @@ Different axes can be selected with the parameter `axes`. For instance, this
 applies the filters to the planes formed by the first and last axes:
 
 ```python
-reg_tpf = cct.regularizers.Regularizer_TPF(1e-2, filters, axes=(0, 2))
+reg_tpf = cct.regularizers.Regularizer_l1TPF(1e-2, filters, axes=(0, 2))
 ```
 
 3D filters are also supported.
