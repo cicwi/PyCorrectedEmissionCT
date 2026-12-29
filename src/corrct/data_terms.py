@@ -133,6 +133,18 @@ class DataFidelityBase(ABC):
         if self.background is not None and self.data is not None:
             self.background = self.background.astype(self.data.dtype)
 
+    def _get_primal_bias(self) -> float | NDArrayFloat:
+        """Compute the point where the residual is 0, which is the center of the primal proximal.
+
+        Returns
+        -------
+        float | NDArrayFloat
+            The difference between data and background. If they are not present, they are assumed to be 0.
+        """
+        data = self.data if self.data is not None else 0.0
+        background = self.background if self.background is not None else 0.0
+        return data - background
+
     def compute_residual(self, proj_primal: NDArrayFloat, mask: NDArrayFloat | None = None) -> NDArrayFloat:
         """Compute the residual in the dual domain.
 
@@ -319,8 +331,7 @@ class DataFidelity_l2(DataFidelityBase):
         tau : float | NDArrayFloat
             The proximal step size.
         """
-        if self.data is not None:
-            primal += tau * self.data
+        primal += tau * self._get_primal_bias()
         primal /= 1.0 + tau
 
     def compute_primal_dual_gap(
@@ -388,15 +399,21 @@ class DataFidelity_l2w(DataFidelity_l2):
             The proximal step size.
         """
         tau_w = tau * self.weights
-        if self.data is not None:
-            primal += tau_w * self.data
+        primal += tau_w * self._get_primal_bias()
         # For zero-weight entries: denominator = 1, so they pass through unchanged.
         denom = 1.0 + tau_w
         primal /= denom
 
 
 class DataFidelity_l2b(DataFidelity_l2):
-    """l2-norm ball data-fidelity class."""
+    """l2-norm ball data-fidelity class.
+
+    It is a least-squares term with a dead-zone, whose size is the square root of the local error (i.e., the variance):
+        f(x) = max(|x - b| - sqrt(local_error), 0)^2 / (2 * local_error)
+
+    Note: the residual is not divided by the local error. As a consequence, the gradient based methods (e.g., SIRT and FISTA)
+    minimize: local_error * f(x)
+    """
 
     __data_fidelity_name__ = "l2b"
 
@@ -419,7 +436,8 @@ class DataFidelity_l2b(DataFidelity_l2):
 
     def compute_residual(self, proj_primal: NDArrayFloat, mask: NDArrayFloat | None = None) -> NDArrayFloat:
         residual = super().compute_residual(proj_primal, mask)
-        _soft_threshold(residual, self.sigma_sqrt_error)
+        # The residual is in the units of the data, so the dead-zone should not be scaled by sigma
+        _soft_threshold(residual, np.sqrt(self.local_error))
         return residual
 
     def apply_proximal_dual(self, dual: NDArrayFloat) -> None:
@@ -432,13 +450,11 @@ class DataFidelity_l2b(DataFidelity_l2):
         """Apply prox_{tau * f_{l2b}} in-place.
 
         The l2-ball data fidelity is:
-            f(x) = max(||x - b|| - sqrt(epsilon), 0)^2 / 2
+            f(x) = max(|x - b| - sqrt(epsilon), 0)^2 / (2 * epsilon)
 
-        whose proximal is a soft-thresholded then scaled l2 proximal.
-        Specifically:
+        Its proximal leaves the points in the dead-zone untouched, and it moves the others towards it:
             v = x - b
-            soft-threshold v by sqrt(epsilon) * tau / (1 + tau * epsilon)
-            prox(x) = b + v_thresholded / (1 + tau * epsilon)
+            prox(x) = x - soft-threshold(v, sqrt(epsilon)) * tau / (tau + epsilon)
 
         Parameters
         ----------
@@ -447,13 +463,9 @@ class DataFidelity_l2b(DataFidelity_l2):
         tau : float | NDArrayFloat
             The proximal step size.
         """
-        if self.data is not None:
-            primal -= self.data
-        tau_eps = tau * self.local_error
-        _soft_threshold(primal, np.sqrt(self.local_error) * tau / (1.0 + tau_eps))
-        primal /= 1.0 + tau_eps
-        if self.data is not None:
-            primal += self.data
+        excess = primal - self._get_primal_bias()
+        _soft_threshold(excess, np.sqrt(self.local_error))
+        primal -= excess * (tau / (tau + self.local_error))
 
     def compute_primal_dual_gap(
         self, proj_primal: NDArrayFloat, dual: NDArrayFloat, mask: NDArrayFloat | None = None
@@ -475,13 +487,17 @@ class DataFidelity_l1(DataFidelityBase):
     def _get_inner_norm(self, dual: NDArrayFloat) -> NDArrayFloat:
         return np.abs(dual)
 
-    def _apply_threshold(self, dual: NDArrayFloat):
-        pass
+    def _apply_threshold(self, dual: NDArrayFloat, sigma: float | NDArrayFloat = 1.0) -> None:
+        """Apply the dead-zone, if any. It should be scaled by sigma for the dual variables, but not for the residuals."""
+
+    def _apply_shrinkage(self, primal: NDArrayFloat, tau: float | NDArrayFloat) -> None:
+        """Apply the primal proximal for null data and background."""
+        _soft_threshold(primal, tau)
 
     def apply_proximal_dual(self, dual: NDArrayFloat, weight: float | NDArrayFloat = 1.0):
         if self.data is not None and self.sigma_data is not None:
             dual -= self.sigma_data
-        self._apply_threshold(dual)
+        self._apply_threshold(dual, self.sigma)
         dual_inner_norm = self._get_inner_norm(dual)
 
         invalid_points = weight <= 0
@@ -506,17 +522,16 @@ class DataFidelity_l1(DataFidelityBase):
         tau : float | NDArrayFloat
             The proximal step size (soft-threshold level).
         """
-        if self.data is not None:
-            primal -= self.data
-        _soft_threshold(primal, tau)
-        if self.data is not None:
-            primal += self.data
+        bias = self._get_primal_bias()
+        primal -= bias
+        self._apply_shrinkage(primal, tau)
+        primal += bias
 
     def compute_residual_norm(self, dual: NDArrayFloat) -> float:
         dual = dual.copy()
         self._apply_threshold(dual)
         dual_inner_norm = self._get_inner_norm(dual)
-        return float(np.linalg.norm(dual_inner_norm, ord=1))
+        return float(np.sum(dual_inner_norm))
 
     def compute_primal_dual_gap(
         self, proj_primal: NDArrayFloat, dual: NDArrayFloat, mask: NDArrayFloat | None = None
@@ -589,52 +604,28 @@ class DataFidelity_l21w(DataFidelity_l21):
 
 
 class DataFidelity_l1b(DataFidelity_l1):
-    """l1-norm ball data-fidelity class."""
+    """l1-norm ball data-fidelity class.
+
+    It is an l1-norm term with a dead-zone, whose size is the local error:
+        f(x) = max(|x - b| - local_error, 0)
+    """
 
     __data_fidelity_name__ = "l1b"
 
-    sigma_error: float | NDArrayFloat
+    local_error: float | NDArrayFloat
 
     def __init__(self, local_error: float | NDArrayFloat, background: float | NDArrayFloat | None = None) -> None:
         super().__init__(background=background)
         self.local_error = local_error
-        self.sigma_error = 1.0 * self.local_error
 
-    def assign_data(self, data: NDArrayFloat, sigma: float | NDArrayFloat = 1.0) -> None:
-        self.sigma_error = sigma * self.local_error
-        super().assign_data(data=data, sigma=sigma)
+    def _apply_threshold(self, dual: NDArrayFloat, sigma: float | NDArrayFloat = 1.0) -> None:
+        _soft_threshold(dual, sigma * self.local_error)
 
-    def _apply_threshold(self, dual: NDArrayFloat) -> None:
-        _soft_threshold(dual, self.local_error)
-
-    def apply_proximal_primal(self, primal: NDArrayFloat, tau: float | NDArrayFloat) -> None:
-        """Apply prox_{tau * f_{l1b}} in-place.
-
-        The l1-ball data fidelity is:
-            f(x) = max(||x - b||_1 - epsilon, 0)
-
-        Its proximal is a two-stage soft-threshold:
-            v = x - b
-            soft-threshold v by (tau / (1 + tau)) elementwise, with level epsilon
-            prox(x) = b + v_thresholded
-
-        This is obtained via Moreau's identity applied to the indicator of the
-        l1-ball of radius epsilon.
-
-        Parameters
-        ----------
-        primal : NDArrayFloat
-            The primal variable to update in-place.
-        tau : float | NDArrayFloat
-            The proximal step size.
-        """
-        if self.data is not None:
-            primal -= self.data
-        # Two-level soft threshold: first remove the ball radius, then scale
-        _soft_threshold(primal, self.local_error)
-        primal *= tau / (1.0 + tau)
-        if self.data is not None:
-            primal += self.data
+    def _apply_shrinkage(self, primal: NDArrayFloat, tau: float | NDArrayFloat) -> None:
+        # The points in the dead-zone are left untouched, while the others are moved towards it by at most tau
+        excess = primal.copy()
+        _soft_threshold(excess, self.local_error)
+        primal -= np.clip(excess, -tau, tau)
 
 
 class DataFidelity_Huber(DataFidelity_l1):
@@ -671,12 +662,17 @@ class DataFidelity_Huber(DataFidelity_l1):
         super().assign_data(data=data, sigma=sigma)
 
     def compute_residual_norm(self, dual: NDArrayFloat) -> float:
-        l2_points = dual <= self.delta
-        l1_points = np.logical_not(l2_points)
-        return float(
-            np.linalg.norm(dual[l2_points].flatten(), ord=2) ** 2 / (2 * self.delta)
-            + (np.linalg.norm(dual[l1_points].flatten(), ord=1) - self.delta / 2 * l1_points.sum())
-        )
+        if self.l2_axis is None:
+            inner_norm = np.abs(dual)
+        else:
+            if self.axis_weights is not None:
+                dual = dual / self.axis_weights.reshape([-1, *(1,) * (dual.ndim - 1)])
+            inner_norm = np.linalg.norm(dual, ord=self.inner_norm, axis=self.l2_axis, keepdims=True)
+
+        # The l2 region is: inner_norm^2 / (2 * delta). This formulation is also valid for delta equal to 0
+        l2_part = np.fmin(inner_norm, self.delta)
+        l2_ratio = l2_part / np.where(np.equal(self.delta, 0), 1.0, self.delta)
+        return float(np.sum(l2_part * l2_ratio / 2 + (inner_norm - l2_part)))
 
     def apply_proximal_dual(self, dual: NDArrayFloat, weight: float | NDArrayFloat = 1.0) -> None:
         if self.data is not None and self.sigma_data is not None:
@@ -684,8 +680,10 @@ class DataFidelity_Huber(DataFidelity_l1):
 
         dual *= self.one_sigma_delta
 
+        invalid_points = weight <= 0
+
         if self.l2_axis is None:
-            dual /= np.fmax(weight, np.abs(dual))
+            dual /= np.fmax(weight, np.abs(dual)) + invalid_points
         else:
             dual_w = dual
             if self.axis_weights is not None:
@@ -693,7 +691,7 @@ class DataFidelity_Huber(DataFidelity_l1):
                 dual_w = dual_w / weights
 
             dual_dir_norm_l2 = np.linalg.norm(dual_w, ord=self.inner_norm, axis=self.l2_axis, keepdims=True)
-            dual /= np.fmax(weight, dual_dir_norm_l2)
+            dual /= np.fmax(weight, dual_dir_norm_l2) + invalid_points
 
         dual *= weight
 
@@ -764,6 +762,8 @@ class DataFidelity_KL(DataFidelityBase):
         tau : float | NDArrayFloat
             The proximal step size.
         """
+        if self.background is not None:
+            primal += self.background
         if self.data is not None:
             b = np.fmax(self.data, 0.0)
             disc = (primal - tau) ** 2 + 4.0 * tau * b
@@ -771,6 +771,8 @@ class DataFidelity_KL(DataFidelityBase):
         else:
             # No data: f(x) = sum x_i, prox is max(x - tau, 0) clamped away from zero
             primal[:] = np.fmax(primal - tau, eps)
+        if self.background is not None:
+            primal -= self.background
 
     def compute_residual(self, proj_primal: NDArray, mask: NDArray | None = None, use_proximal: bool = True) -> NDArrayFloat:
         if self.background is not None:
@@ -886,7 +888,7 @@ class DataFidelity_ln(DataFidelityBase):
     def compute_residual_norm(self, dual: NDArrayFloat) -> float:
         op_svd = operators.TransformSVD(dual.shape, axes_rows=self.ln_axes[0], axes_cols=self.ln_axes[1])
         s_p = op_svd(dual)
-        return float(np.linalg.norm(s_p, ord=1))
+        return float(np.sum(np.abs(s_p)))
 
     def compute_primal_dual_gap(self, proj_primal: NDArrayFloat, dual: NDArrayFloat, mask: NDArrayFloat | None = None):
         if self.background is not None:

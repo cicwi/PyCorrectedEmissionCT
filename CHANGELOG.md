@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 ### Fixed
+- Data term l1b: wrong scaling of the dead-zone in PDHG (dual proximal), and wrong primal proximal
+- Data term l2b: wrong primal proximal, and wrong scaling of the dead-zone in the residuals (e.g., used by SIRT, and by the cross-validation)
+- Data terms l1, l1b, l21, and ln: wrong residual norm for multi-dimensional data (e.g., used by the cross-validation)
+- Data term Huber: wrong residual norm for negative residuals, for arrays of deltas, and for vectorial norms
+- Data term Huber: NaNs in the dual proximal, for null weights
+- Data terms: the primal proximals now take the background into account
 - TransformIdentity returning its input array, which the solvers then modified in-place (wrong regularization weight in PDHG)
 
 ## 3.0.0 - 2026-07-24
