@@ -28,43 +28,90 @@ def _soft_threshold(values: NDArrayFloat, threshold: float | NDArrayFloat) -> No
     values[:] = values_sign * np.fmax(values_abs - threshold, 0.0)
 
 
-def _group_soft_threshold(values: NDArrayFloat, threshold: NDArrayFloat, max_iterations: int = 20, tol: float = 1e-6) -> None:
-    """Apply the group soft-threshold along the first axis, with a different threshold for each member of the group.
+def _solve_group_threshold(
+    values: NDArrayFloat, threshold_2: NDArrayFloat, axis: int = 0, max_iterations: int = 20, tol: float = 1e-6
+) -> NDArrayFloat:
+    """Find the root s of: sum(threshold_2 * values^2 / (s + threshold_2)^2) = 1, where the sum is along the given axis.
 
-    It is the proximal of: ||threshold * values||_2, where the norm is computed along the first axis.
     When the non-zero thresholds are all equal, the solution is found with one iteration.
 
     Parameters
     ----------
     values : NDArrayFloat
-        The values to threshold in-place.
-    threshold : NDArrayFloat
-        The thresholds. Values with threshold equal to 0 are left untouched.
+        The values to threshold.
+    threshold_2 : NDArrayFloat
+        The square of the thresholds, with the same shape as the values.
+    axis : int, optional
+        The axis of the groups. The default is 0.
     max_iterations : int, optional
         The maximum number of Newton iterations. The default is 20.
     tol : float, optional
         The relative tolerance on the solution. The default is 1e-6.
-    """
-    threshold = np.broadcast_to(threshold, values.shape)
-    thr_2 = threshold**2
-    val_thr = values * threshold
 
-    # The solution is: values * s / (s + thr_2), where s is the root of: ||val_thr / (s + thr_2)||_2 = 1
+    Returns
+    -------
+    NDArrayFloat
+        The root for each group. It is 0 when the whole group should be suppressed.
+    """
+    val_thr = values * np.sqrt(threshold_2)
+
     # This lower bound of the root is exact when the non-zero thresholds are all equal
-    s = np.fmax(np.linalg.norm(val_thr, axis=0) - thr_2.max(axis=0), 0.0)
+    s = np.fmax(np.linalg.norm(val_thr, axis=axis, keepdims=True) - threshold_2.max(axis=axis, keepdims=True), 0.0)
 
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         for _ in range(max_iterations):
-            ratio_2 = np.nan_to_num(val_thr / (s + thr_2), posinf=0.0, neginf=0.0) ** 2
-            norm_2 = ratio_2.sum(axis=0)
-            slope = np.nan_to_num(ratio_2 / (s + thr_2), posinf=0.0).sum(axis=0)
+            ratio_2 = np.nan_to_num(val_thr / (s + threshold_2), posinf=0.0, neginf=0.0) ** 2
+            norm_2 = ratio_2.sum(axis=axis, keepdims=True)
+            slope = np.nan_to_num(ratio_2 / (s + threshold_2), posinf=0.0).sum(axis=axis, keepdims=True)
             step = np.nan_to_num(norm_2 * (np.sqrt(norm_2) - 1) / slope, posinf=0.0, neginf=0.0)
             s = np.fmax(s + step, 0.0)
             if np.all(np.abs(step) <= tol * s):
                 break
-        shrinkage = np.where(threshold > 0, s / (s + thr_2), 1.0)
+    return s
 
-    values *= shrinkage
+
+def _group_soft_threshold(values: NDArrayFloat, threshold: float | NDArrayFloat, axis: int = 0) -> None:
+    """Apply the group soft-threshold along the given axis, with a different threshold for each member of the group.
+
+    It is the proximal of: ||threshold * values||_2, where the norm is computed along the given axis.
+
+    Parameters
+    ----------
+    values : NDArrayFloat
+        The values to threshold in-place.
+    threshold : float | NDArrayFloat
+        The thresholds. Values with threshold equal to 0 are left untouched.
+    axis : int, optional
+        The axis of the groups. The default is 0.
+    """
+    threshold_2 = np.broadcast_to(np.square(threshold), values.shape)
+    s = _solve_group_threshold(values, threshold_2, axis=axis)
+    is_free = threshold_2 == 0
+    values *= (s + is_free) / (s + threshold_2 + is_free)
+
+
+def _has_group_weights(weight: float | NDArrayFloat, axis: int) -> bool:
+    """Check whether the members of the groups (along the given axis) have different weights."""
+    return np.size(weight) > 1 and np.shape(weight)[axis] > 1
+
+
+def _project_group_ellipsoid(values: NDArrayFloat, radii: NDArrayFloat, axis: int = 0) -> None:
+    """Project the groups along the given axis over the ellipsoid: ||values / radii||_2 <= 1.
+
+    It is the complement of the group soft-threshold (Moreau's identity): values - group_soft_threshold(values, radii)
+
+    Parameters
+    ----------
+    values : NDArrayFloat
+        The values to project in-place.
+    radii : NDArrayFloat
+        The radii of the ellipsoid. Values with radius equal to 0 are set to 0.
+    axis : int, optional
+        The axis of the groups. The default is 0.
+    """
+    radii_2 = np.broadcast_to(np.square(radii), values.shape)
+    s = _solve_group_threshold(values, radii_2, axis=axis)
+    values *= radii_2 / (s + radii_2 + (radii_2 == 0))
 
 
 class DataFidelityBase(ABC):
@@ -598,22 +645,17 @@ class DataFidelity_l21(DataFidelity_l1):
     def _get_inner_norm(self, dual: NDArrayFloat) -> NDArrayFloat:
         return np.linalg.norm(dual, ord=2, axis=self.l2_axis, keepdims=True)
 
-    def apply_proximal_primal(self, primal: NDArrayFloat, tau: float | NDArrayFloat) -> None:
-        """Not implemented: the l12 proximal in the primal domain requires a group soft-threshold
-        along l2_axis, which is straightforward only when the l2_axis corresponds to independent
-        groups that do not interact through A. For general use, apply PDHG or provide a
-        custom group-soft-threshold.
+    def _apply_shrinkage(self, primal: NDArrayFloat, tau: float | NDArrayFloat) -> None:
+        # With different values of tau within the group, it is the proximal of: ||tau * primal||_2
+        _group_soft_threshold(primal, tau, axis=self.l2_axis)
 
-        Raises
-        ------
-        NotImplementedError
-            Always raised.
-        """
-        raise NotImplementedError(
-            f"{self.__class__.__name__}.apply_proximal_primal: the l12 norm proximal in the "
-            "primal domain is axis-dependent and cannot be applied independently per element. "
-            "Use PDHG for this data term, which handles it correctly via the dual."
-        )
+    def apply_proximal_dual(self, dual: NDArrayFloat, weight: float | NDArrayFloat = 1.0) -> None:
+        if _has_group_weights(weight, self.l2_axis):
+            if self.data is not None and self.sigma_data is not None:
+                dual -= self.sigma_data
+            _project_group_ellipsoid(dual, weight, axis=self.l2_axis)
+        else:
+            super().apply_proximal_dual(dual, weight)
 
 
 class DataFidelity_l21w(DataFidelity_l21):
@@ -638,8 +680,23 @@ class DataFidelity_l21w(DataFidelity_l21):
         self.axis_weights = axis_weights ** (1 / inner_norm)
 
     def _get_inner_norm(self, dual: NDArrayFloat) -> NDArrayFloat:
-        weights = self.axis_weights.reshape([-1, *(1,) * (dual.ndim - 1)])
-        return np.linalg.norm(dual / weights, ord=self.inner_norm, axis=self.l2_axis, keepdims=True)
+        return np.linalg.norm(dual / self._get_axis_weights(dual), ord=self.inner_norm, axis=self.l2_axis, keepdims=True)
+
+    def _get_axis_weights(self, dual: NDArrayFloat) -> NDArrayFloat:
+        return self.axis_weights.reshape([-1, *(1,) * (dual.ndim - 1)])
+
+    def _apply_shrinkage(self, primal: NDArrayFloat, tau: float | NDArrayFloat) -> None:
+        if self.inner_norm != 2:
+            raise NotImplementedError(
+                f"{self.__class__.__name__}.apply_proximal_primal: only supported for inner_norm=2, but got {self.inner_norm}."
+            )
+        super()._apply_shrinkage(primal, tau * self._get_axis_weights(primal))
+
+    def apply_proximal_dual(self, dual: NDArrayFloat, weight: float | NDArrayFloat = 1.0) -> None:
+        if self.inner_norm == 2:
+            super().apply_proximal_dual(dual, weight * self._get_axis_weights(dual))
+        else:
+            DataFidelity_l1.apply_proximal_dual(self, dual, weight)
 
 
 class DataFidelity_l1b(DataFidelity_l1):
@@ -720,6 +777,15 @@ class DataFidelity_Huber(DataFidelity_l1):
         dual *= self.one_sigma_delta
 
         invalid_points = weight <= 0
+
+        if self.l2_axis is not None and _has_group_weights(weight, self.l2_axis):
+            if self.inner_norm != 2 or self.axis_weights is not None:
+                raise NotImplementedError(
+                    f"{self.__class__.__name__}: different weights along the axis of the vectorial norm are only supported"
+                    " for inner_norm=2, and without axis_weights."
+                )
+            _project_group_ellipsoid(dual, weight, axis=self.l2_axis)
+            return
 
         if self.l2_axis is None:
             dual /= np.fmax(weight, np.abs(dual)) + invalid_points
