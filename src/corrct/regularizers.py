@@ -8,6 +8,8 @@ and ESRF - The European Synchrotron, Grenoble, France
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from typing import Literal
+from warnings import warn
 
 import numpy as np
 import scipy.ndimage as spimg
@@ -584,6 +586,272 @@ class Regularizer_l1(BaseRegularizer):
             self.norm.apply_proximal_primal(primal, tau * self.weight)
 
 
+class Regularizer_TPF(BaseRegularizer):
+    r"""Base tight Parseval frame (TPF) regularizer.
+
+    It can be used to promote sparse reconstructions in the domain of a custom (e.g., learned) filterbank.
+    Given the filters :math:`q_i`, and their weights :math:`w_i`, the norm defines the function to minimize:
+
+    - `DataFidelity_l1` (default): :math:`\sum_i w_i \lVert q_i * x \rVert_1`
+    - `DataFidelity_l21`: :math:`\lVert \sqrt{\sum_i (w_i (q_i * x))^2} \rVert_1`
+
+    Parameters
+    ----------
+    weight : float | NDArray
+        The weight of the regularizer. Either one value for all the filters, or one value per filter.
+    filters : NDArray
+        The filters, with shape: [num_filters, *filter_shape]. They should be orthonormal.
+    axes : Sequence[int] | NDArray | None, optional
+        The axes over which to apply the filters. There should be one for each filter dimension.
+        If None, it uses the last ones. The default is None.
+    pad_on_demand : Literal["constant", "edge", "reflect", "symmetric", "wrap"], optional
+        The padding mode of the convolutions. The default is "edge".
+    upd_mask : NDArray | None, optional
+        The mask of the pixels to regularize. The default is None.
+    min_approx : bool, optional
+        Whether to also minimize the response of the constant (0-frequency) filter, i.e., the approximation coefficients.
+        If False, the weight of the constant filter is set to 0. The default is False.
+    norm : DataFidelity_l1, optional
+        The norm of the filter responses. It should be the l1-norm, or one of its derivatives.
+        The default is DataFidelity_l1().
+
+    Notes
+    -----
+    With `DataFidelity_l21`, the regularizer only depends on the filters if they have different weights. When a complete frame
+    has the same weight for all its non-constant filters, it computes the norm of each patch of the image (minus its average).
+
+    Different types of solvers have different requirements on the filters:
+
+    - Primal-dual methods (i.e., PDHG) accept both complete and incomplete sets of filters.
+    - Methods based on the primal proximal (i.e., FISTA) require complete sets, which have as many filters as the number of
+      pixels in each filter. They include the constant filter, regardless of the value of `min_approx`.
+
+    The constant filter is identified from its coefficients, so its position in the set does not matter.
+    """
+
+    __reg_name__ = "tpf"
+
+    op: operators.TransformConvolutionTightFrame | None
+
+    def info(self) -> str:
+        """
+        Return the regularizer info.
+
+        Returns
+        -------
+        str
+            Regularizer info string.
+        """
+        return self.__reg_name__ + f"(n:{len(self.filters)}-w:{self.weight.max():g})"
+
+    def __init__(
+        self,
+        weight: float | NDArray,
+        filters: NDArray,
+        axes: Sequence[int] | NDArray | None = None,
+        pad_on_demand: Literal["constant", "edge", "reflect", "symmetric", "wrap"] = "edge",
+        upd_mask: NDArray | None = None,
+        min_approx: bool = False,
+        norm: dt.DataFidelity_l1 = dt.DataFidelity_l1(),
+    ):
+        if not isinstance(norm, dt.DataFidelity_l1):
+            raise TypeError(f"The norm should be the l1-norm, or one of its derivatives. Got: {norm.__class__.__name__}")
+        super().__init__(weight=weight, norm=norm, upd_mask=upd_mask)
+        self.filters = np.array(filters)
+        self.min_approx = min_approx
+        self.pad_on_demand = pad_on_demand
+
+        self.ndims = self.filters.ndim - 1
+        if axes is None:
+            axes = np.arange(-self.ndims, 0, dtype=int)
+        elif self.ndims != len(axes):
+            raise ValueError(
+                "If you specify axes, they should match the number of filter dimensions."
+                f" Got {self.filters.shape[0]} filters of shape {self.filters.shape[1:]}, and axes {axes}."
+            )
+        self.axes = tuple(axes)
+
+        self.weight = self._get_filter_weights(self.weight)
+
+    def _get_filter_weights(self, weight: NDArray) -> NDArray:
+        num_filters = len(self.filters)
+        if weight.size not in (1, num_filters):
+            raise ValueError(
+                f"Expected either 1 weight, or 1 weight per filter ({num_filters}), but got {weight.size} weights."
+            )
+
+        filter_weights = np.empty(num_filters, dtype=np.float32)
+        filter_weights[:] = weight.flatten()
+
+        if not self.min_approx:
+            # The filters have unit norm, so the fraction of the energy at the 0-frequency is 1 for the constant filter
+            fraction_0_freq = self.filters.reshape([num_filters, -1]).sum(axis=-1) ** 2 / np.prod(self.filters.shape[1:])
+            is_constant = fraction_0_freq > 1 - 1e-4
+
+            if np.any(is_constant):
+                if weight.size > 1 and np.any(filter_weights[is_constant] != 0):
+                    warn(
+                        f"{self.__class__.__name__}: ignoring the non-zero weight of the constant filter"
+                        f" ({filter_weights[is_constant].max():g}). Use `min_approx=True` to regularize it."
+                    )
+                filter_weights[is_constant] = 0
+            elif np.any(fraction_0_freq[filter_weights != 0] > 1e-4):
+                warn(
+                    f"{self.__class__.__name__}: there is no constant filter in the set, but the other filters do not have"
+                    " zero mean. The mean of the solution will be regularized, despite `min_approx=False`."
+                )
+
+        return filter_weights
+
+    def initialize_sigma_tau(self, primal: NDArray) -> float | NDArray:
+        self._check_primal(primal)
+
+        self.op = operators.TransformConvolutionTightFrame(
+            primal.shape, self.filters, pad_mode=self.pad_on_demand, axes=self.axes
+        )
+
+        self.sigma = 1.0
+        self.norm.assign_data(None, sigma=self.sigma)
+
+        # One weight for each filter response
+        self.weight = self.weight.reshape([-1, *(1,) * primal.ndim])
+
+        # This is the upper bound of the (squared) operator norm. It does not decrease when removing filters from the set.
+        tau = float(self.op.frame_bound)
+        if self.upd_mask is not None:
+            tau = tau * self.upd_mask
+        return tau
+
+    def apply_proximal_primal(self, primal: NDArray, tau: float | NDArray) -> None:
+        r"""Apply the proximal of the regularizer in the primal domain, in-place.
+
+        For complete frames, we have :math:`W^T W = N I`, where :math:`W` is the frame operator, and :math:`N` is the frame
+        bound (i.e., the number of pixels of each filter). The proximal is then computed as:
+
+        .. math::
+            \mathrm{prox}(x) = x + \frac{1}{N} W^T \left( \mathrm{prox}_{N \tau w \lVert \cdot \rVert} (W x) - W x \right)
+
+        which leaves `x` untouched where the filter responses are not thresholded, including the borders.
+
+        Parameters
+        ----------
+        primal : NDArray
+            The primal variable to update in-place.
+        tau : float | NDArray
+            The proximal step size.
+
+        Raises
+        ------
+        ValueError
+            When the regularizer has not been initialized, or when the frame is not complete.
+
+        Notes
+        -----
+        The frame is redundant, so this is an approximation of the exact proximal: It is the average over the proximals of the
+        orthonormal transforms, that are obtained by shifting the grid of non-overlapping patches with the size of the filters.
+        """
+        if self.op is None:
+            raise ValueError("Regularizer not initialized! Please use method: `initialize_sigma_tau`.")
+        if not self.op.is_complete:
+            raise ValueError(
+                f"{self.__class__.__name__}.apply_proximal_primal requires a complete frame, but we only have"
+                f" {self.op.num_filters} filters out of {self.op.frame_bound}. Please provide all the filters (including the"
+                " constant one, which is not regularized by default), or use PDHG."
+            )
+
+        coeffs = self.op(primal)
+
+        coeffs_thr = coeffs.copy()
+        self.norm.apply_proximal_primal(coeffs_thr, self.op.frame_bound * tau * self.weight)
+
+        update = self.op.T(coeffs_thr - coeffs) / self.op.frame_bound
+        if self.upd_mask is not None:
+            update *= self.upd_mask
+        primal += update
+
+
+class Regularizer_l1TPF(Regularizer_TPF):
+    """l1-norm tight Parseval frame regularizer. It can be used to promote sparse responses to a custom filterbank."""
+
+    __reg_name__ = "l1tpf"
+
+    def __init__(
+        self,
+        weight: float | NDArray,
+        filters: NDArray,
+        axes: Sequence[int] | NDArray | None = None,
+        pad_on_demand: Literal["constant", "edge", "reflect", "symmetric", "wrap"] = "edge",
+        upd_mask: NDArray | None = None,
+        min_approx: bool = False,
+    ):
+        super().__init__(
+            weight,
+            filters,
+            axes=axes,
+            pad_on_demand=pad_on_demand,
+            upd_mask=upd_mask,
+            min_approx=min_approx,
+            norm=dt.DataFidelity_l1(),
+        )
+
+
+class Regularizer_l21TPF(Regularizer_TPF):
+    """l21-norm tight Parseval frame regularizer. It can be used to promote jointly sparse responses to a custom filterbank.
+
+    It should be used with different weights for each filter. Otherwise, it does not depend on the shape of the filters.
+    """
+
+    __reg_name__ = "l21tpf"
+
+    def __init__(
+        self,
+        weight: float | NDArray,
+        filters: NDArray,
+        axes: Sequence[int] | NDArray | None = None,
+        pad_on_demand: Literal["constant", "edge", "reflect", "symmetric", "wrap"] = "edge",
+        upd_mask: NDArray | None = None,
+        min_approx: bool = False,
+    ):
+        super().__init__(
+            weight,
+            filters,
+            axes=axes,
+            pad_on_demand=pad_on_demand,
+            upd_mask=upd_mask,
+            min_approx=min_approx,
+            norm=dt.DataFidelity_l21(),
+        )
+
+
+class Regularizer_HubTPF(Regularizer_TPF):
+    """Huber-norm tight Parseval frame regularizer. It can be used to promote sparse responses to a custom filterbank.
+
+    It is only supported by the primal-dual methods (i.e., PDHG).
+    """
+
+    __reg_name__ = "Hubtpf"
+
+    def __init__(
+        self,
+        weight: float | NDArray,
+        filters: NDArray,
+        huber_size: float,
+        axes: Sequence[int] | NDArray | None = None,
+        pad_on_demand: Literal["constant", "edge", "reflect", "symmetric", "wrap"] = "edge",
+        upd_mask: NDArray | None = None,
+        min_approx: bool = False,
+    ):
+        super().__init__(
+            weight,
+            filters,
+            axes=axes,
+            pad_on_demand=pad_on_demand,
+            upd_mask=upd_mask,
+            min_approx=min_approx,
+            norm=dt.DataFidelity_Huber(huber_size),
+        )
+
+
 class Regularizer_swl(BaseRegularizer):
     """Base stationary wavelet regularizer. It can be used to promote sparse reconstructions in the wavelet domain."""
 
@@ -730,10 +998,15 @@ class Regularizer_swl(BaseRegularizer):
         Raises
         ------
         NotImplementedError
-            When the wavelet transform is not normalized (not a tight frame).
+            When the wavelet transform is not normalized (not a tight frame), or when using the l21-norm.
         ValueError
             When the regularizer has not been initialized.
         """
+        if isinstance(self.norm, dt.DataFidelity_l21):
+            raise NotImplementedError(
+                f"{self.__class__.__name__}.apply_proximal_primal: the l21-norm is not supported, because the sub-bands are"
+                " thresholded independently. Use the l1-norm, or switch to PDHG."
+            )
         if self.op is None:
             raise ValueError("Regularizer not initialized! Please use method: `initialize_sigma_tau`.")
 
@@ -1013,9 +1286,16 @@ class Regularizer_dwl(BaseRegularizer):
 
         Raises
         ------
+        NotImplementedError
+            When using the l21-norm.
         ValueError
             When the regularizer has not been initialized.
         """
+        if isinstance(self.norm, dt.DataFidelity_l21):
+            raise NotImplementedError(
+                f"{self.__class__.__name__}.apply_proximal_primal: the l21-norm is not supported, because the sub-bands are"
+                " thresholded independently. Use the l1-norm, or switch to PDHG."
+            )
         if self.op is None:
             raise ValueError("Regularizer not initialized! Please use method: `initialize_sigma_tau`.")
         if not isinstance(self.op, operators.TransformDecimatedWavelet):

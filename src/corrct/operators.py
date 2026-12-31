@@ -9,6 +9,7 @@ and ESRF - The European Synchrotron, Grenoble, France
 import copy as cp
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
+from typing import Literal
 
 import numpy as np
 import scipy.signal as spsig
@@ -26,6 +27,14 @@ except ImportError:
     has_pywt = False
     use_swtn = False
     print("WARNING - pywt was not found")
+
+
+try:
+    import torch as pt
+
+    __has_torch__ = True
+except ImportError:
+    __has_torch__ = False
 
 
 NDArrayInt = NDArray[np.integer]
@@ -390,14 +399,14 @@ class TransformDiagonalScaling(BaseTransform):
 
     scale: NDArray
 
-    def __init__(self, x_shape: ArrayLike | NDArray, scale: ArrayLike | NDArray):
+    def __init__(self, x_shape: Sequence[int] | NDArray, scale: float | Sequence[float] | NDArray):
         """Diagonal scaling operator.
 
         Parameters
         ----------
-        x_shape : ArrayLike
+        x_shape : Sequence[int]
             Shape of the data.
-        scale : float or ArrayLike
+        scale : float | Sequence[float] | NDArray
             Operator diagonal.
         """
         self.scale = np.array(scale)
@@ -422,79 +431,287 @@ class TransformDiagonalScaling(BaseTransform):
         return self.scale * x
 
 
-class TransformConvolution(BaseTransform):
+class BaseTransformConvolution(BaseTransform):
     """
-    Convolution operator.
+    Base convolution operator, for sets of convolution kernels (filterbanks).
+
+    The direct operator computes the convolution of the input with each kernel, and it stacks the results along a new first
+    axis. The adjoint operator computes the sum of the convolutions with the respective flipped kernels.
 
     Parameters
     ----------
-    x_shape : ArrayLike
+    x_shape : Sequence[int] | NDArray
         Shape of the direct space.
-    kernel : ArrayLike
-        The convolution kernel.
-    pad_mode: str, optional
+    kernels : NDArray
+        The convolution kernels, with shape: [num_filters, *kernel_shape].
+        The kernels should have the same number of dimensions as the direct space.
+    pad_mode : Literal["constant", "edge", "reflect", "symmetric", "wrap"], optional
         The padding mode to use for the linear convolution. The default is "edge".
-    is_symm : bool, optional
-        Whether the operator is symmetric or not. The default is True.
-    flip_adjoint : bool, optional
-        Whether the adjoint kernel should be flipped. The default is False.
-        This is useful when the kernel is not symmetric.
+    backend : Literal["torch", "scipy"], optional
+        The backend to use for the convolution operations. The default is "torch" if available, otherwise "scipy".
+
+    Notes
+    -----
+    The padding mode is used for both the direct and the adjoint operators. As a consequence, they are the exact adjoint of
+    each other only for the padding modes "constant" and "wrap". For the other modes, they differ close to the borders
+    (i.e., within half of the kernel size).
     """
 
-    kernel: NDArray
+    kernels_dir: NDArray
+    kernels_adj: NDArray
     pad_mode: str
-    is_symm: bool
-    flip_adjoint: bool
+    backend: str
+    num_filters: int
 
     def __init__(
-        self, x_shape: ArrayLike, kernel: ArrayLike, pad_mode: str = "edge", is_symm: bool = True, flip_adjoint: bool = False
+        self,
+        x_shape: Sequence[int] | NDArray,
+        kernels: NDArray,
+        pad_mode: Literal["constant", "edge", "reflect", "symmetric", "wrap"] = "edge",
+        backend: Literal["torch", "scipy"] = "torch" if __has_torch__ else "scipy",
     ):
-        self.dir_shape = np.array(x_shape, ndmin=1, dtype=int)
-        self.adj_shape = np.array(x_shape, ndmin=1, dtype=int)
-
-        self.kernel = np.array(kernel, ndmin=len(self.dir_shape))
-
         self.pad_mode = pad_mode.lower()
-        self.is_symm = is_symm
-        self.flip_adjoint = flip_adjoint
+        self.backend = backend.lower()
+
+        if self.backend not in ("torch", "scipy"):
+            raise ValueError(f"Unknown backend: '{backend}'. Available backends are: 'torch' | 'scipy'.")
+        if self.backend == "torch" and not __has_torch__:
+            raise ValueError(f"PyTorch is not available. Please use {self.__class__.__name__} with the backend 'scipy'.")
+
+        num_dims = len(x_shape)
+        if np.ndim(kernels) != num_dims + 1:
+            raise ValueError(
+                f"Expected kernels with shape [num_filters, *kernel_shape], where kernel_shape has {num_dims} dimensions"
+                f" (like {x_shape = }), but got an array of shape {np.shape(kernels)}."
+            )
+
+        if self.backend == "torch":
+            if num_dims == 1:
+                self.conv_d = pt.nn.functional.conv1d
+                self.conv_t = pt.nn.functional.conv_transpose1d
+            elif num_dims == 2:
+                self.conv_d = pt.nn.functional.conv2d
+                self.conv_t = pt.nn.functional.conv_transpose2d
+            elif num_dims == 3:
+                self.conv_d = pt.nn.functional.conv3d
+                self.conv_t = pt.nn.functional.conv_transpose3d
+            else:
+                raise ValueError(
+                    f"The backend 'torch' does not support {num_dims}-dimensional convolutions ({x_shape = })."
+                    " Please use the backend 'scipy'."
+                )
+            self.device = "cuda" if pt.cuda.is_available() else "cpu"
+
+        self._set_kernels(np.array(kernels, dtype=np.float32))
+
+        self.dir_shape = np.array(x_shape, ndmin=1, dtype=int)
+        self.adj_shape = np.array([self.num_filters, *x_shape], ndmin=1, dtype=int)
 
         super().__init__()
 
-    def absolute(self) -> "TransformConvolution":
+    def _set_kernels(self, kernels: NDArray) -> None:
+        self.num_filters = len(kernels)
+        self.kernels_dir = kernels
+        self.kernels_adj = np.ascontiguousarray(np.flip(kernels, axis=tuple(range(1, kernels.ndim))))
+
+        if self.backend == "torch":
+            # PyTorch computes correlations instead of convolutions, so it needs the flipped kernels
+            self.k_t = pt.from_numpy(self.kernels_adj[:, None, ...]).to(self.device)
+
+    def absolute(self) -> "BaseTransformConvolution":
         """
         Return the convolution operator using the absolute value of the kernel coefficients.
 
         Returns
         -------
-        TransformConvolution
-            The absolute value of the convolution operator.
+        BaseTransformConvolution
+            The absolute value of the convolution operator. All the other properties of the operator are preserved.
         """
-        return TransformConvolution(self.dir_shape, np.abs(self.kernel))
+        op_abs = cp.copy(self)
+        op_abs._set_kernels(np.abs(self.kernels_dir))
+        return op_abs
 
-    def _pad_valid(self, x: NDArray) -> tuple[NDArray, NDArray]:
-        pad_width = (np.array(self.kernel.shape) - 1) // 2
-        return np.pad(x, pad_width=pad_width[:, None], mode=self.pad_mode), pad_width  # type: ignore
-
-    def _crop_valid(self, x: NDArray, pad_width: NDArray) -> NDArray:
-        slices = [slice(pw if pw else None, -pw if pw else None) for pw in pad_width]
-        return x[tuple(slices)]
+    def _get_padding(self) -> list[tuple[int, int]]:
+        return [(s // 2, (s - 1) // 2) for s in self.kernels_dir.shape[1:]]
 
     def _op_direct(self, x: NDArray) -> NDArray:
-        x, pw = self._pad_valid(x)
-        x = spsig.convolve(x, self.kernel, mode="same")
-        return self._crop_valid(x, pw)
+        x = np.pad(x, pad_width=self._get_padding(), mode=self.pad_mode)  # type: ignore
+
+        if self.backend == "torch":
+            x_t = pt.from_numpy(x.astype(np.float32))[None, None, ...].to(self.device)
+            return self.conv_d(x_t, self.k_t)[0].cpu().numpy()
+        else:
+            return np.stack([spsig.convolve(x, k, mode="valid") for k in self.kernels_dir], axis=0)
+
+    def _op_adjoint(self, x: NDArray) -> NDArray:
+        # The padding of the adjoint is flipped, compared to the direct operation. This matters for even-sized kernels
+        pad_width = [(0, 0), *[(pw_post, pw_pre) for pw_pre, pw_post in self._get_padding()]]
+        x = np.pad(x, pad_width=pad_width, mode=self.pad_mode)  # type: ignore
+
+        if self.backend == "torch":
+            x_t = pt.from_numpy(x.astype(np.float32))[None, ...].to(self.device)
+            y = self.conv_t(x_t, self.k_t)[0, 0].cpu().numpy()
+            # Transposed convolutions compute the "full" convolution, while we only need the "valid" region
+            valid = tuple(slice(s - 1, y_s - (s - 1)) for s, y_s in zip(self.kernels_dir.shape[1:], y.shape))
+            return np.ascontiguousarray(y[valid])
+        else:
+            return np.sum([spsig.convolve(x_f, k, mode="valid") for x_f, k in zip(x, self.kernels_adj)], axis=0)
+
+
+class TransformConvolution(BaseTransformConvolution):
+    """
+    Convolution operator, with a single kernel.
+
+    Parameters
+    ----------
+    x_shape : Sequence[int] | NDArray
+        Shape of the direct space.
+    kernel : NDArray
+        The convolution kernel.
+    pad_mode : Literal["constant", "edge", "reflect", "symmetric", "wrap"], optional
+        The padding mode to use for the linear convolution. The default is "edge".
+    is_symm : bool, optional
+        Whether the operator is symmetric or not. If not, the adjoint operator is the identity. The default is True.
+    backend : Literal["torch", "scipy"], optional
+        The backend to use for the convolution operations. The default is "torch" if available, otherwise "scipy".
+    """
+
+    is_symm: bool
+
+    def __init__(
+        self,
+        x_shape: Sequence[int] | NDArray,
+        kernel: NDArray,
+        pad_mode: Literal["constant", "edge", "reflect", "symmetric", "wrap"] = "edge",
+        is_symm: bool = True,
+        backend: Literal["torch", "scipy"] = "torch" if __has_torch__ else "scipy",
+    ):
+        super().__init__(x_shape, kernels=np.array(kernel, ndmin=len(x_shape))[None, ...], pad_mode=pad_mode, backend=backend)
+        # With only one kernel, we do not need the filter axis
+        self.adj_shape = self.dir_shape.copy()
+        self.is_symm = is_symm
+
+    def _op_direct(self, x: NDArray) -> NDArray:
+        return super()._op_direct(x)[0]
 
     def _op_adjoint(self, x: NDArray) -> NDArray:
         if self.is_symm:
-            x, pw = self._pad_valid(x)
-            if self.flip_adjoint:
-                adj_kernel = np.flip(self.kernel)
-            else:
-                adj_kernel = self.kernel
-            x = spsig.convolve(x, adj_kernel, mode="same")
-            return self._crop_valid(x, pw)
+            return super()._op_adjoint(x[None, ...])
         else:
-            return x
+            return x.copy()
+
+    @property
+    def kernel(self) -> NDArray:
+        """
+        Return the convolution kernel.
+
+        Returns
+        -------
+        NDArray
+            A copy of the convolution kernel.
+        """
+        return self.kernels_dir[0, ...].copy()
+
+
+class TransformConvolutionTightFrame(BaseTransformConvolution):
+    r"""
+    Convolution operator, whose kernels form a tight Parseval frame.
+
+    Given a set of :math:`M` orthonormal kernels :math:`q_i` with :math:`N` pixels each, the frame is **complete** when
+    :math:`M = N`. In that case, the frame is also tight, and :math:`W^T W = N I`. As a consequence, the inverse of the direct
+    operator is the adjoint operator divided by the frame bound :math:`N`.
+
+    Parameters
+    ----------
+    x_shape : Sequence[int] | NDArray
+        Shape of the direct space.
+    kernels : NDArray
+        The convolution kernels, with shape: [num_filters, *kernel_shape]. They should be orthonormal.
+    pad_mode : Literal["constant", "edge", "reflect", "symmetric", "wrap"], optional
+        The padding mode to use for the linear convolution. The default is "edge".
+    backend : Literal["torch", "scipy"], optional
+        The backend to use for the convolution operations. The default is "torch" if available, otherwise "scipy".
+    axes : Sequence[int] | NDArray | None, optional
+        The axes of the direct space over which to apply the kernels. There should be one for each kernel dimension.
+        This allows, for instance, to apply 2D kernels to each slice of a 3D volume.
+        If None, it uses the last axes of the direct space. The default is None.
+
+    Raises
+    ------
+    ValueError
+        When the kernels are not orthonormal, or their dimensions do not match the axes.
+
+    Notes
+    -----
+    The relation :math:`W^T W = N I` holds up to the borders only for ``pad_mode="wrap"``. For all the other padding modes, it
+    holds everywhere, except within one kernel size from the borders. The default is still "edge", because it does not
+    introduce correlations between opposite borders, and it does not assume that the image goes to 0 outside of the borders.
+    """
+
+    def __init__(
+        self,
+        x_shape: Sequence[int] | NDArray,
+        kernels: NDArray,
+        pad_mode: Literal["constant", "edge", "reflect", "symmetric", "wrap"] = "edge",
+        backend: Literal["torch", "scipy"] = "torch" if __has_torch__ else "scipy",
+        axes: Sequence[int] | NDArray | None = None,
+    ):
+        kernels = np.array(kernels)
+        kernels_matrix = kernels.reshape([len(kernels), -1])
+        gram_matrix = kernels_matrix @ kernels_matrix.T
+        # In the case of complete frames, orthonormality also guarantees spectral flatness
+        if not np.allclose(gram_matrix, np.eye(len(kernels)), rtol=1e-5, atol=1e-5):
+            raise ValueError(f"The provided filters are not orthonormal.\n - Gram matrix: {gram_matrix}")
+
+        kernels = self._expand_kernels(kernels, num_dims=len(x_shape), axes=axes)
+
+        super().__init__(x_shape=x_shape, kernels=kernels, pad_mode=pad_mode, backend=backend)
+
+    @staticmethod
+    def _expand_kernels(kernels: NDArray, num_dims: int, axes: Sequence[int] | NDArray | None) -> NDArray:
+        kernel_shape = kernels.shape[1:]
+        if axes is None:
+            axes = np.arange(-len(kernel_shape), 0)
+        axes = np.array(axes, ndmin=1, dtype=int)
+
+        if len(axes) != len(kernel_shape):
+            raise ValueError(
+                f"Got {len(axes)} axes ({axes}), for kernels with {len(kernel_shape)} dimensions ({kernel_shape})."
+            )
+        if np.any(axes < -num_dims) or np.any(axes >= num_dims) or len(np.unique(axes % num_dims)) != len(axes):
+            raise ValueError(f"The kernel axes {axes} are not compatible with {num_dims}-dimensional data.")
+
+        # The kernels have size 1 along the axes over which they are not applied
+        axes = axes % num_dims
+        full_shape = np.ones(num_dims, dtype=int)
+        full_shape[axes] = kernel_shape
+        return kernels.transpose([0, *(np.argsort(axes) + 1)]).reshape([len(kernels), *full_shape])
+
+    @property
+    def frame_bound(self) -> int:
+        """
+        Return the frame bound, which is the number of pixels of each kernel.
+
+        It is an upper bound of the eigenvalues of W^T W. For complete frames, they are all equal to it.
+
+        Returns
+        -------
+        int
+            The frame bound.
+        """
+        return int(np.prod(self.kernels_dir.shape[1:]))
+
+    @property
+    def is_complete(self) -> bool:
+        """
+        Return whether the frame is complete, i.e., whether there are as many kernels as pixels in each kernel.
+
+        Returns
+        -------
+        bool
+            Whether the frame is complete.
+        """
+        return self.num_filters == self.frame_bound
 
 
 class BaseWaveletTransform(BaseTransform, ABC):

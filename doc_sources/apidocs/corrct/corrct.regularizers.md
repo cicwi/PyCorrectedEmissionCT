@@ -75,6 +75,22 @@
   - ```{autodoc2-docstring} corrct.regularizers.Regularizer_l1
     :summary:
     ```
+* - {py:obj}`Regularizer_TPF <corrct.regularizers.Regularizer_TPF>`
+  - ```{autodoc2-docstring} corrct.regularizers.Regularizer_TPF
+    :summary:
+    ```
+* - {py:obj}`Regularizer_l1TPF <corrct.regularizers.Regularizer_l1TPF>`
+  - ```{autodoc2-docstring} corrct.regularizers.Regularizer_l1TPF
+    :summary:
+    ```
+* - {py:obj}`Regularizer_l21TPF <corrct.regularizers.Regularizer_l21TPF>`
+  - ```{autodoc2-docstring} corrct.regularizers.Regularizer_l21TPF
+    :summary:
+    ```
+* - {py:obj}`Regularizer_HubTPF <corrct.regularizers.Regularizer_HubTPF>`
+  - ```{autodoc2-docstring} corrct.regularizers.Regularizer_HubTPF
+    :summary:
+    ```
 * - {py:obj}`Regularizer_swl <corrct.regularizers.Regularizer_swl>`
   - ```{autodoc2-docstring} corrct.regularizers.Regularizer_swl
     :summary:
@@ -743,6 +759,150 @@ Bases: {py:obj}`corrct.regularizers.BaseRegularizer`
 :canonical: corrct.regularizers.Regularizer_l1.apply_proximal_primal
 
 ```{autodoc2-docstring} corrct.regularizers.Regularizer_l1.apply_proximal_primal
+```
+
+````
+
+`````
+
+`````{py:class} Regularizer_TPF(weight: float | numpy.typing.NDArray, filters: numpy.typing.NDArray, axes: collections.abc.Sequence[int] | numpy.typing.NDArray | None = None, pad_on_demand: typing.Literal[constant, edge, reflect, symmetric, wrap] = 'edge', upd_mask: numpy.typing.NDArray | None = None, min_approx: bool = False, norm: corrct.data_terms.DataFidelity_l1 = dt.DataFidelity_l1())
+:canonical: corrct.regularizers.Regularizer_TPF
+
+Bases: {py:obj}`corrct.regularizers.BaseRegularizer`
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_TPF
+```
+
+```{rubric} Initialization
+```
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_TPF.__init__
+```
+
+````{py:attribute} __reg_name__
+:canonical: corrct.regularizers.Regularizer_TPF.__reg_name__
+:value: >
+   'tpf'
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_TPF.__reg_name__
+```
+
+````
+
+````{py:attribute} op
+:canonical: corrct.regularizers.Regularizer_TPF.op
+:type: corrct.operators.TransformConvolutionTightFrame | None
+:value: >
+   None
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_TPF.op
+```
+
+````
+
+````{py:method} info() -> str
+:canonical: corrct.regularizers.Regularizer_TPF.info
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_TPF.info
+```
+
+````
+
+````{py:method} _get_filter_weights(weight: numpy.typing.NDArray) -> numpy.typing.NDArray
+:canonical: corrct.regularizers.Regularizer_TPF._get_filter_weights
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_TPF._get_filter_weights
+```
+
+````
+
+````{py:method} initialize_sigma_tau(primal: numpy.typing.NDArray) -> float | numpy.typing.NDArray
+:canonical: corrct.regularizers.Regularizer_TPF.initialize_sigma_tau
+
+````
+
+````{py:method} apply_proximal_primal(primal: numpy.typing.NDArray, tau: float | numpy.typing.NDArray) -> None
+:canonical: corrct.regularizers.Regularizer_TPF.apply_proximal_primal
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_TPF.apply_proximal_primal
+```
+
+````
+
+`````
+
+`````{py:class} Regularizer_l1TPF(weight: float | numpy.typing.NDArray, filters: numpy.typing.NDArray, axes: collections.abc.Sequence[int] | numpy.typing.NDArray | None = None, pad_on_demand: typing.Literal[constant, edge, reflect, symmetric, wrap] = 'edge', upd_mask: numpy.typing.NDArray | None = None, min_approx: bool = False)
+:canonical: corrct.regularizers.Regularizer_l1TPF
+
+Bases: {py:obj}`corrct.regularizers.Regularizer_TPF`
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_l1TPF
+```
+
+```{rubric} Initialization
+```
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_l1TPF.__init__
+```
+
+````{py:attribute} __reg_name__
+:canonical: corrct.regularizers.Regularizer_l1TPF.__reg_name__
+:value: >
+   'l1tpf'
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_l1TPF.__reg_name__
+```
+
+````
+
+`````
+
+`````{py:class} Regularizer_l21TPF(weight: float | numpy.typing.NDArray, filters: numpy.typing.NDArray, axes: collections.abc.Sequence[int] | numpy.typing.NDArray | None = None, pad_on_demand: typing.Literal[constant, edge, reflect, symmetric, wrap] = 'edge', upd_mask: numpy.typing.NDArray | None = None, min_approx: bool = False)
+:canonical: corrct.regularizers.Regularizer_l21TPF
+
+Bases: {py:obj}`corrct.regularizers.Regularizer_TPF`
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_l21TPF
+```
+
+```{rubric} Initialization
+```
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_l21TPF.__init__
+```
+
+````{py:attribute} __reg_name__
+:canonical: corrct.regularizers.Regularizer_l21TPF.__reg_name__
+:value: >
+   'l21tpf'
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_l21TPF.__reg_name__
+```
+
+````
+
+`````
+
+`````{py:class} Regularizer_HubTPF(weight: float | numpy.typing.NDArray, filters: numpy.typing.NDArray, huber_size: float, axes: collections.abc.Sequence[int] | numpy.typing.NDArray | None = None, pad_on_demand: typing.Literal[constant, edge, reflect, symmetric, wrap] = 'edge', upd_mask: numpy.typing.NDArray | None = None, min_approx: bool = False)
+:canonical: corrct.regularizers.Regularizer_HubTPF
+
+Bases: {py:obj}`corrct.regularizers.Regularizer_TPF`
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_HubTPF
+```
+
+```{rubric} Initialization
+```
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_HubTPF.__init__
+```
+
+````{py:attribute} __reg_name__
+:canonical: corrct.regularizers.Regularizer_HubTPF.__reg_name__
+:value: >
+   'Hubtpf'
+
+```{autodoc2-docstring} corrct.regularizers.Regularizer_HubTPF.__reg_name__
 ```
 
 ````

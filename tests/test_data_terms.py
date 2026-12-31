@@ -126,3 +126,49 @@ def test_null_weights(norm):
     norm.apply_proximal_dual(dual, np.array([[0.0], [0.5]]))
     assert np.all(dual[0] == 0)
     assert np.all(np.isfinite(dual)) and dual[1, 2] == -0.5
+
+
+@pytest.mark.parametrize("data", [None, 0.4])
+@pytest.mark.parametrize("l2_axis", [0, 1])
+@pytest.mark.parametrize("group_weights", [False, True])
+def test_l21_proximals(group_weights, l2_axis, data):
+    """Test the optimality of the l21 primal proximal, and the relation with its dual."""
+    points = np.random.default_rng(0).standard_normal((5, 6, 40)) * 2
+    data = None if data is None else np.full_like(points, data)
+    bias = 0 if data is None else data
+
+    weight = 0.8 * np.ones((1, 1, 1))
+    if group_weights:
+        weight = np.expand_dims(np.linspace(0, 2, points.shape[l2_axis]), axis=tuple({0, 1, 2} - {l2_axis}))
+
+    norm = data_terms.DataFidelity_l21(l2_axis=l2_axis)
+    norm.assign_data(data, sigma=1.0)
+
+    def objective(x):
+        reg_val = np.linalg.norm(weight * (x - bias), axis=l2_axis, keepdims=True)
+        return np.sum((x - points) ** 2 / 2, axis=l2_axis, keepdims=True) + reg_val
+
+    primal = points.copy()
+    norm.apply_proximal_primal(primal, weight)
+    rng = np.random.default_rng(1)
+    for scale in (1e-3, 1e-1, 1):
+        assert np.all(objective(primal) <= objective(primal + scale * rng.standard_normal(points.shape)) + 1e-9)
+    assert np.all(objective(primal) <= objective(points * 0 + bias) + 1e-9)
+
+    dual = points.copy()
+    norm.apply_proximal_dual(dual, weight)
+    assert np.allclose(dual, points - primal, atol=1e-6)
+
+
+def test_l21w_proximals():
+    """Test that the weighted l21-norm is the same as using different weights with the l21-norm."""
+    points = np.random.default_rng(0).standard_normal((3, 50)) * 2
+    axis_weights = np.array([0.5, 1.0, 1.5])
+    norm_w, norm = data_terms.DataFidelity_l21w(axis_weights), data_terms.DataFidelity_l21()
+    weight = 0.7 * np.sqrt(axis_weights)[:, None]
+
+    for method in ("apply_proximal_primal", "apply_proximal_dual"):
+        result, expected = points.copy(), points.copy()
+        getattr(norm_w, method)(result, 0.7)
+        getattr(norm, method)(expected, weight)
+        assert np.allclose(result, expected)

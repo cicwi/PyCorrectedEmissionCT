@@ -7,14 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [Unreleased]: https://www.github.com/cicwi/corrct/compare/v3.0.0...develop
 
 ## Unreleased
+### Added
+- Regularizers: tight Parseval frames, for using custom (e.g., learned) convolution filters (PR #28)
+- Data term l21: primal proximal (i.e., support for FISTA), and support for different weights within the groups
+- Convolution operators for sets of filters, with PyTorch and SciPy backends (PR #28)
 ### Fixed
 - Data term l1b: wrong scaling of the dead-zone in PDHG (dual proximal), and wrong primal proximal
 - Data term l2b: wrong primal proximal, and wrong scaling of the dead-zone in the residuals (e.g., used by SIRT, and by the cross-validation)
 - Data terms l1, l1b, l21, and ln: wrong residual norm for multi-dimensional data (e.g., used by the cross-validation)
 - Data term Huber: wrong residual norm for negative residuals, for arrays of deltas, and for vectorial norms
 - Data term Huber: NaNs in the dual proximal, for null weights
+- Data term l21w: wrong dual proximal
 - Data terms: the primal proximals now take the background into account
+- TransformConvolution: the adjoint now uses the flipped kernel (no change for symmetric kernels), and `absolute` preserves all the properties of the operator
 - TransformIdentity returning its input array, which the solvers then modified in-place (wrong regularization weight in PDHG)
+### API Changes
+- TransformConvolution: removed parameter `flip_adjoint` (the adjoint kernel is now always flipped), and added parameter `backend` in its position
+- TransformConvolution: computations are now in single precision, and they use PyTorch by default (when available)
 
 ## 3.0.0 - 2026-07-24
 ### Added
