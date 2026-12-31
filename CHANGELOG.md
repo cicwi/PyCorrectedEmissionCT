@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Regularizers: tight Parseval frames, for using custom (e.g., learned) convolution filters (PR #28)
 - Data term l21: primal proximal (i.e., support for FISTA), and support for different weights within the groups
 - Convolution operators for sets of filters, with PyTorch and SciPy backends (PR #28)
+- Processing: detector blur estimation from the noise auto-correlation, and noise decorrelation (new module `blur`)
 ### Fixed
 - Data term l1b: wrong scaling of the dead-zone in PDHG (dual proximal), and wrong primal proximal
 - Data term l2b: wrong primal proximal, and wrong scaling of the dead-zone in the residuals (e.g., used by SIRT, and by the cross-validation)

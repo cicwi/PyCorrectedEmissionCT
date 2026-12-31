@@ -18,6 +18,7 @@ Contents:
    param_tuning
    tight_frame_regularization
    alignment_tools
+   noise_decorrelation
    cone_beam_calibration_tutorial
    apidocs/index
    changelog

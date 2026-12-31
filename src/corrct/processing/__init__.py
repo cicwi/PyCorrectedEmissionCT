@@ -5,6 +5,7 @@ __email__ = "N.R.Vigano@cwi.nl"
 
 import numpy as np
 
+from . import blur  # noqa: F401, F402
 from . import misc  # noqa: F401, F402
 from . import noise  # noqa: F401, F402
 from . import post  # noqa: F401, F402

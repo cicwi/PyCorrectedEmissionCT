@@ -26,6 +26,7 @@ This package provides the following functionality:
 [scikit-image](https://github.com/scikit-image/scikit-image).
 * Guided **regularization parameter selection**, through cross-validation and elbow method.
 * Projection **alignment** routines.
+* Detector **blur estimation** from the noise, and noise **decorrelation**.
 
 It contains the code used for the following paper, which also provides a
 mathematical description of the attenuation correction concepts and algorithms used here:
